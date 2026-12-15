@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Plugin sources",
+    "description": "Adds a Sources tab on the Plugins page and source badges on plugin detail pages, grouping installed plugins into Mine (own GitHub repos), Local only, Public community, and Official bundles. Configure ownOwners in cordis.patch.yml to customize which GitHub owners count as yours."
+  }
+}
