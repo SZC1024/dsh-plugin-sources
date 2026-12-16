@@ -252,6 +252,114 @@ export function classifyPluginSource(item, ownOwners) {
 }
 
 /**
+ * Pick the best installable version from `pluginManager.listVersions()` output.
+ * Mirrors DSH's own `updateCandidate`: newest non-deprecated, compatible bundle version,
+ * preferring stable releases over prereleases.
+ *
+ * @param {any} list - Result from `pluginManager.listVersions()`
+ * @param {{ includePrerelease?: boolean }} [options]
+ * @returns {{
+ *   status: 'available' | 'latest' | 'blocked' | 'none-installable' | 'refused',
+ *   latestVersion: string | null,
+ *   registry: string | null,
+ *   publishedAt: string | null,
+ *   blockedVersion: string | null,
+ *   blockedRequirements: Record<string, string> | null,
+ *   reason: string | null,
+ * }}
+ */
+export function summarizeVersionList(list, options = {}) {
+  if (!list || list.status !== 'listed') {
+    return {
+      status: 'refused',
+      latestVersion: null,
+      registry: null,
+      publishedAt: null,
+      blockedVersion: null,
+      blockedRequirements: null,
+      reason: list?.reason ?? 'Unable to query registry versions',
+    }
+  }
+
+  const versions = Array.isArray(list.versions) ? list.versions : []
+  const registry = typeof list.registry === 'string' ? list.registry : null
+  const isInstallable = v => Boolean(v && v.bundle && !v.incompatible)
+
+  const stableCandidate = versions.find(v => isInstallable(v) && !v.deprecated && !v.prerelease)
+  const prereleaseCandidate = options.includePrerelease
+    ? versions.find(v => isInstallable(v) && !v.deprecated)
+    : undefined
+  const candidate = stableCandidate ?? prereleaseCandidate
+
+  if (candidate) {
+    return {
+      status: 'available',
+      latestVersion: candidate.version,
+      registry,
+      publishedAt: typeof candidate.publishedAt === 'string' ? candidate.publishedAt : null,
+      blockedVersion: null,
+      blockedRequirements: null,
+      reason: null,
+    }
+  }
+
+  if (versions.length === 0) {
+    return {
+      status: 'latest',
+      latestVersion: null,
+      registry,
+      publishedAt: null,
+      blockedVersion: null,
+      blockedRequirements: null,
+      reason: null,
+    }
+  }
+
+  const blocked = versions.find(v => v && (!v.prerelease || options.includePrerelease) && v.incompatible)
+  if (blocked?.incompatible) {
+    return {
+      status: 'blocked',
+      latestVersion: null,
+      registry,
+      publishedAt: null,
+      blockedVersion: blocked.version ?? null,
+      blockedRequirements: blocked.incompatible.requirements ?? null,
+      reason: null,
+    }
+  }
+
+  return {
+    status: 'none-installable',
+    latestVersion: null,
+    registry,
+    publishedAt: null,
+    blockedVersion: null,
+    blockedRequirements: null,
+    reason: null,
+  }
+}
+
+/**
+ * Determine whether a bundle's `installTarget` offers a newer official version.
+ *
+ * @param {any} bundle
+ * @returns {{ spec: string, version: string } | null}
+ */
+export function resolveOfficialUpdateTarget(bundle) {
+  if (!bundle || !bundle.installed || !bundle.removable || bundle.availability === 'installation') {
+    return null
+  }
+  const target = bundle.installTarget
+  if (!target || typeof target.spec !== 'string' || typeof target.version !== 'string') {
+    return null
+  }
+  const differs =
+    bundle.version !== target.version
+    || ((target.spec.startsWith('link:') || bundle.source?.startsWith('link:') === true) && bundle.source !== target.spec)
+  return differs ? { spec: target.spec, version: target.version } : null
+}
+
+/**
  * Build the complete classified plugin source report for a profile.
  *
  * @param {readonly any[]} bundles - Output from `pluginManager.listBundles()`
@@ -300,12 +408,24 @@ export function buildPluginSourcesReport(bundles, options = {}) {
       ?? parseGitHubRef(repositoryUrl)
       ?? parseGitHubRef(homepage)
 
+    const updateMode = bundle.update === 'registry' || bundle.update === 'git' ? bundle.update : null
+    const officialUpdateTarget = resolveOfficialUpdateTarget(bundle)
+    const primaryEntryId = Array.isArray(bundle.rows)
+      ? (bundle.rows.find(r => typeof r?.entryId === 'string')?.entryId ?? null)
+      : null
+
     return {
       name: bundle.name,
       version: bundle.version ?? null,
       enabled: Boolean(bundle.enabled),
       official: Boolean(bundle.official),
       availability: bundle.availability ?? 'profile',
+      removable: Boolean(bundle.removable),
+      readOnlyReason: typeof bundle.readOnlyReason === 'string' ? bundle.readOnlyReason : null,
+      updateMode,
+      officialUpdateTarget,
+      primaryEntryId,
+      errorCode: bundle.error?.code ?? null,
       meta: bundle.meta ?? null,
       description: bundle.description ?? null,
       sourceSpec,

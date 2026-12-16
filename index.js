@@ -7,10 +7,13 @@ export const API_PATH = '/api/plugin-sources/v1/list'
 
 /**
  * Expose a read-only authenticated endpoint returning installed plugins grouped
- * by source (mine / local / public / official).
+ * by source (mine / local / public / official), including update eligibility
+ * metadata (`updateMode`, `officialUpdateTarget`, `primaryEntryId`).
  *
  * Registers on `ctx.connection.fetch` (which handles both Desktop IPC and Web HTTP
- * under `/api`), with fallback to `ctx.webServer` when `connection` is unavailable.
+ * under `/api`). Actual version checking and updates run directly through DSH's
+ * official `ctx.remote.pluginManager` RPC methods on the client so permissions,
+ * safety rollbacks, and HMR lifecycles stay 100% native.
  *
  * @param {import('@deepseek-ai/cordis').Context} ctx
  * @param {{ ownOwners?: string[] }} [config]

@@ -5,6 +5,7 @@ window.__ModuleLoader__.load({
     const h = React.createElement;
     const { useEffect, useState, useMemo, useCallback, useRef } = React;
 
+    const SELF_PACKAGE = '@local/dsh-plugin-sources';
     const NS = 'pluginSources';
     const API_ROUTE = 'api/plugin-sources/v1/list';
 
@@ -13,6 +14,7 @@ window.__ModuleLoader__.load({
         tabLabel: '来源',
         filterGroupLabel: '按来源筛选插件',
         summaryAll: '全部 ({count})',
+        filterUpdates: '可更新 ({count})',
         catMine: '我的仓库',
         catLocal: '仅本地',
         catPublic: '公开社区',
@@ -25,24 +27,61 @@ window.__ModuleLoader__.load({
         badgePublicOther: '公开来源',
         badgeOfficial: '官方按需',
         badgeBuiltIn: 'DSH 内置',
+        badgeUpdateAvailable: '可更新 v{version}',
+        badgeUpdateBlocked: '新版需升级 DSH',
+        badgeChecking: '检查中…',
+        badgeCheckFailed: '检查失败',
+        badgeIncompatible: '版本不兼容',
+        badgeProblem: '插件异常',
         methodLocal: '本地链接',
         methodGit: 'Git 仓库',
         methodRegistry: 'npm 公开源',
         methodTarball: '压缩包',
         stateEnabled: '已启用',
         stateDisabled: '已停用',
-        refresh: '刷新',
+        checkUpdates: '检查更新',
+        checkingProgress: '检查中 {current}/{total}',
         refreshing: '刷新中…',
         loading: '正在读取插件来源…',
         error: '无法读取插件来源，请重试。',
         retry: '重试',
+        dismiss: '关闭',
         emptyAll: '当前没有通过用户安装的插件。',
         emptyCategory: '该分类下没有插件。',
+        emptyUpdates: '所有支持检查的 npm / 官方插件均已是最新（Git 与本地链接插件不参与自动检查）。',
         emptyMineHint: '暂无匹配插件；可在配置文件的 ownOwners 中填写你的 GitHub 用户名。',
         copyInstall: '复制安装标识',
+        copyInstallAria: '复制 {name} 的安装标识',
         copied: '已复制',
         copyFailed: '复制失败',
+        updateBtn: '更新到 v{version}',
+        updateBtnAria: '将 {name} 更新到 v{version}',
+        confirmUpdateBtn: '确认更新 v{from} → v{to}',
+        confirmUpdateAria: '确认将 {name} 从 v{from} 更新到 v{to}',
+        cancel: '取消',
+        updatingBtn: '更新中…',
+        updateStepChecking: '校验中…',
+        updateStepRemoving: '移除旧版…',
+        updateStepInstalling: '安装新版…',
+        updateStepRestoring: '回滚中…',
+        updateDone: '已更新到 v{version}',
+        updateRestart: '已安装 v{version}，重启 DSH 后生效',
+        updateRestored: '更新失败，已自动恢复旧版',
+        updateFailed: '更新失败：{reason}',
+        updateNeedsBuildApproval: '新版包含安装脚本需授权，请前往详情页确认更新。',
+        reloadLocalBtn: '热重载',
+        reloadLocalAria: '热重载本地插件 {name}',
+        reloadingLocalBtn: '重载中…',
+        reloadDone: '已重新加载',
+        reloadRestart: '需重启 DSH 生效',
+        reloadFailed: '重载失败：{reason}',
+        recheckOne: '重试检查',
+        recheckOneAria: '重新检查 {name} 的更新',
+        openDetailsBtn: '打开详情页',
         ownOwnersHint: '已识别的个人仓库账号：{owners}',
+        updatesJumpBtn: '发现 {count} 个插件可更新，点击查看',
+        updatesBannerNone: '已检查完毕（仅含 npm 与官方插件），暂无可用更新',
+        updatesNoCheckable: '当前没有可自动检查版本的 npm 插件',
         sourcePathLabel: '本地目录：',
         repoLabel: '仓库：',
         specLabel: '安装方式：',
@@ -51,6 +90,7 @@ window.__ModuleLoader__.load({
         tabLabel: 'Sources',
         filterGroupLabel: 'Filter plugins by source',
         summaryAll: 'All ({count})',
+        filterUpdates: 'Updates ({count})',
         catMine: 'My repos',
         catLocal: 'Local only',
         catPublic: 'Public community',
@@ -63,24 +103,61 @@ window.__ModuleLoader__.load({
         badgePublicOther: 'Public',
         badgeOfficial: 'Official add-on',
         badgeBuiltIn: 'Built-in',
+        badgeUpdateAvailable: 'Update v{version}',
+        badgeUpdateBlocked: 'Needs newer DSH',
+        badgeChecking: 'Checking…',
+        badgeCheckFailed: 'Check failed',
+        badgeIncompatible: 'Incompatible',
+        badgeProblem: 'Problem',
         methodLocal: 'Local link',
         methodGit: 'Git repo',
         methodRegistry: 'npm registry',
         methodTarball: 'Tarball',
         stateEnabled: 'Enabled',
         stateDisabled: 'Disabled',
-        refresh: 'Refresh',
+        checkUpdates: 'Check updates',
+        checkingProgress: 'Checking {current}/{total}',
         refreshing: 'Refreshing…',
         loading: 'Loading plugin sources…',
         error: 'Could not load plugin sources.',
         retry: 'Retry',
+        dismiss: 'Dismiss',
         emptyAll: 'No user-installed plugins in this profile.',
         emptyCategory: 'No plugins in this category.',
+        emptyUpdates: 'All checkable npm / official plugins are up to date (Git and local link plugins are not auto-checked).',
         emptyMineHint: 'No matching plugins yet; set ownOwners in cordis.patch.yml to mark your GitHub handle.',
         copyInstall: 'Copy install spec',
+        copyInstallAria: 'Copy install spec for {name}',
         copied: 'Copied',
         copyFailed: 'Copy failed',
+        updateBtn: 'Update to v{version}',
+        updateBtnAria: 'Update {name} to v{version}',
+        confirmUpdateBtn: 'Confirm v{from} → v{to}',
+        confirmUpdateAria: 'Confirm updating {name} from v{from} to v{to}',
+        cancel: 'Cancel',
+        updatingBtn: 'Updating…',
+        updateStepChecking: 'Checking…',
+        updateStepRemoving: 'Removing…',
+        updateStepInstalling: 'Installing…',
+        updateStepRestoring: 'Restoring…',
+        updateDone: 'Updated to v{version}',
+        updateRestart: 'Installed v{version}; restart DSH to apply',
+        updateRestored: 'Update failed; previous version restored',
+        updateFailed: 'Update failed: {reason}',
+        updateNeedsBuildApproval: 'New version requires build script approval — open details to confirm.',
+        reloadLocalBtn: 'Reload',
+        reloadLocalAria: 'Reload local plugin {name}',
+        reloadingLocalBtn: 'Reloading…',
+        reloadDone: 'Reloaded',
+        reloadRestart: 'Restart DSH to apply',
+        reloadFailed: 'Reload failed: {reason}',
+        recheckOne: 'Retry check',
+        recheckOneAria: 'Retry update check for {name}',
+        openDetailsBtn: 'Open details',
         ownOwnersHint: 'Recognized personal GitHub owner(s): {owners}',
+        updatesJumpBtn: '{count} update(s) available — view',
+        updatesBannerNone: 'All checked npm / official plugins are up to date',
+        updatesNoCheckable: 'No auto-checkable npm plugins installed',
         sourcePathLabel: 'Local path: ',
         repoLabel: 'Repo: ',
         specLabel: 'Installed via: ',
@@ -89,10 +166,18 @@ window.__ModuleLoader__.load({
 
     const CSS = `
 .dsh-ps-wrap {
+  --ps-warn-text: color-mix(in srgb, var(--dsw-alias-state-warn-label, var(--dsw-alias-state-warn-primary)) 58%, var(--dsw-alias-label-primary));
+  --ps-success-text: color-mix(in srgb, var(--dsw-alias-state-success-primary) 55%, var(--dsw-alias-label-primary));
+  --ps-accent: var(--dsw-alias-state-business-primary, var(--dsw-alias-brand-primary));
   display: flex;
   flex-direction: column;
-  gap: 18px;
+  gap: 16px;
   color: var(--dsw-alias-label-primary);
+}
+body[data-ds-dark-theme] .dsh-ps-wrap,
+body[data-ds-dark-theme] .dsh-ps-badge {
+  --ps-warn-text: color-mix(in srgb, var(--dsw-alias-state-warn-secondary, var(--dsw-alias-state-warn-primary)) 82%, var(--dsw-alias-label-primary));
+  --ps-success-text: color-mix(in srgb, var(--dsw-alias-state-success-secondary, var(--dsw-alias-state-success-primary)) 82%, var(--dsw-alias-label-primary));
 }
 .dsh-ps-topbar {
   display: flex;
@@ -125,7 +210,11 @@ window.__ModuleLoader__.load({
   transition: background 120ms ease, border-color 120ms ease, color 120ms ease, opacity 120ms ease;
 }
 .dsh-ps-pill[data-empty='true'] {
-  opacity: 0.58;
+  opacity: 0.56;
+}
+.dsh-ps-pill[data-highlight='true'] {
+  border-color: color-mix(in srgb, var(--ps-accent) 45%, transparent);
+  color: var(--ps-accent);
 }
 @media (hover: hover) {
   .dsh-ps-pill:hover {
@@ -136,8 +225,8 @@ window.__ModuleLoader__.load({
   }
 }
 .dsh-ps-pill[aria-pressed='true'] {
-  border-color: var(--dsw-alias-state-business-primary, var(--dsw-alias-brand-primary));
-  background: color-mix(in srgb, var(--dsw-alias-state-business-primary, var(--dsw-alias-brand-primary)) 12%, var(--dsw-alias-bg-base));
+  border-color: var(--ps-accent);
+  background: color-mix(in srgb, var(--ps-accent) 12%, var(--dsw-alias-bg-base));
   color: var(--dsw-alias-label-primary);
   opacity: 1;
 }
@@ -147,25 +236,28 @@ window.__ModuleLoader__.load({
   border-radius: 50%;
   flex: none;
 }
-.dsh-ps-dot-mine { background: var(--dsw-alias-state-business-primary, var(--dsw-alias-brand-primary)); }
+.dsh-ps-dot-mine { background: var(--ps-accent); }
 .dsh-ps-dot-local { background: var(--dsw-alias-state-warn-primary); }
 .dsh-ps-dot-public { background: var(--dsw-alias-state-success-primary); }
 .dsh-ps-dot-official { background: var(--dsw-alias-label-secondary); }
+.dsh-ps-dot-updates { background: var(--ps-accent); }
 
 .dsh-ps-refresh {
   height: 28px;
-  padding: 0 10px;
+  padding: 0 12px;
   border: 1px solid var(--dsw-alias-border-l2);
   border-radius: 8px;
   background: transparent;
   color: var(--dsw-alias-label-secondary);
   font: inherit;
   font-size: 12px;
+  font-weight: 500;
   cursor: pointer;
+  white-space: nowrap;
 }
 .dsh-ps-refresh:disabled {
-  opacity: 0.6;
-  cursor: default;
+  opacity: 0.55;
+  cursor: not-allowed;
 }
 @media (hover: hover) {
   .dsh-ps-refresh:hover:not(:disabled) {
@@ -174,10 +266,41 @@ window.__ModuleLoader__.load({
     background: var(--dsw-alias-interactive-bg-hover, var(--dsw-alias-bg-layer-1));
   }
 }
+.dsh-ps-subbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+  margin-top: -6px;
+}
 .dsh-ps-hint {
-  margin: -6px 0 0;
+  margin: 0;
   font-size: 12px;
   color: var(--dsw-alias-label-secondary);
+}
+.dsh-ps-live {
+  min-height: 0;
+}
+.dsh-ps-summary-note {
+  margin: 0;
+  font-size: 12px;
+  color: var(--dsw-alias-label-secondary);
+}
+.dsh-ps-jump-btn {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--dsw-alias-link, var(--ps-accent));
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+@media (hover: hover) {
+  .dsh-ps-jump-btn:hover {
+    text-decoration: underline;
+  }
 }
 .dsh-ps-group {
   display: flex;
@@ -219,7 +342,7 @@ window.__ModuleLoader__.load({
   background: var(--dsw-alias-card-fill, var(--dsw-alias-bg-layer-1));
 }
 .dsh-ps-card[data-cat='mine'] {
-  border-left-color: var(--dsw-alias-state-business-primary, var(--dsw-alias-brand-primary));
+  border-left-color: var(--ps-accent);
 }
 .dsh-ps-card[data-cat='local'] {
   border-left-color: var(--dsw-alias-state-warn-primary);
@@ -229,6 +352,12 @@ window.__ModuleLoader__.load({
 }
 .dsh-ps-card[data-cat='official'] {
   border-left-color: var(--dsw-alias-border-l3, var(--dsw-alias-border-l2));
+}
+/* Keep border-left-color intact while emphasizing updatable cards */
+.dsh-ps-card[data-has-update='true'] {
+  border-top-color: color-mix(in srgb, var(--ps-accent) 40%, var(--dsw-alias-border-l2));
+  border-right-color: color-mix(in srgb, var(--ps-accent) 40%, var(--dsw-alias-border-l2));
+  border-bottom-color: color-mix(in srgb, var(--ps-accent) 40%, var(--dsw-alias-border-l2));
 }
 .dsh-ps-icon {
   display: inline-flex;
@@ -336,7 +465,7 @@ window.__ModuleLoader__.load({
   overflow-wrap: anywhere;
 }
 .dsh-ps-link {
-  color: var(--dsw-alias-link, var(--dsw-alias-state-business-primary, var(--dsw-alias-brand-primary)));
+  color: var(--dsw-alias-link, var(--ps-accent));
   text-decoration: none;
   overflow-wrap: anywhere;
 }
@@ -353,7 +482,11 @@ window.__ModuleLoader__.load({
   margin-top: 2px;
 }
 .dsh-ps-btn {
-  height: 26px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  height: 28px;
   padding: 0 10px;
   border: 1px solid var(--dsw-alias-border-l2);
   border-radius: 7px;
@@ -361,23 +494,43 @@ window.__ModuleLoader__.load({
   color: var(--dsw-alias-label-primary);
   font: inherit;
   font-size: 12px;
+  font-weight: 500;
   cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.dsh-ps-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+.dsh-ps-btn[data-variant='primary'] {
+  border-color: var(--dsw-alias-button-primary-fill, var(--dsw-alias-brand-primary));
+  background: var(--dsw-alias-button-primary-fill, var(--dsw-alias-brand-primary));
+  color: var(--dsw-alias-label-primary-foreground, var(--dsw-alias-bg-base));
 }
 @media (hover: hover) {
-  .dsh-ps-btn:hover {
+  .dsh-ps-btn:hover:not(:disabled) {
     border-color: var(--dsw-alias-border-l3, var(--dsw-alias-border-l2));
     background: var(--dsw-alias-interactive-bg-hover, var(--dsw-alias-bg-layer-2));
+  }
+  .dsh-ps-btn[data-variant='primary']:hover:not(:disabled) {
+    border-color: var(--dsw-alias-button-primary-hover, var(--dsw-alias-brand-primary));
+    background: var(--dsw-alias-button-primary-hover, var(--dsw-alias-brand-primary));
   }
 }
 .dsh-ps-pill:focus-visible,
 .dsh-ps-refresh:focus-visible,
 .dsh-ps-name-btn:focus-visible,
 .dsh-ps-btn:focus-visible,
-.dsh-ps-link:focus-visible {
+.dsh-ps-link:focus-visible,
+.dsh-ps-jump-btn:focus-visible {
   outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary, var(--dsw-alias-brand-primary)));
   outline-offset: 2px;
 }
 .dsh-ps-badge {
+  --ps-warn-text: color-mix(in srgb, var(--dsw-alias-state-warn-label, var(--dsw-alias-state-warn-primary)) 58%, var(--dsw-alias-label-primary));
+  --ps-success-text: color-mix(in srgb, var(--dsw-alias-state-success-primary) 55%, var(--dsw-alias-label-primary));
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -396,19 +549,57 @@ window.__ModuleLoader__.load({
   border-color: color-mix(in srgb, var(--dsw-alias-state-business-primary, var(--dsw-alias-brand-primary)) 28%, transparent);
 }
 .dsh-ps-badge[data-tone='local'] {
-  color: var(--dsw-alias-state-warn-label, var(--dsw-alias-state-warn-primary));
-  background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 13%, transparent);
+  color: var(--ps-warn-text);
+  background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 14%, transparent);
   border-color: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 30%, transparent);
 }
 .dsh-ps-badge[data-tone='public'] {
-  color: color-mix(in srgb, var(--dsw-alias-state-success-primary) 78%, var(--dsw-alias-label-primary));
-  background: color-mix(in srgb, var(--dsw-alias-state-success-primary) 13%, transparent);
+  color: var(--ps-success-text);
+  background: color-mix(in srgb, var(--dsw-alias-state-success-primary) 14%, transparent);
   border-color: color-mix(in srgb, var(--dsw-alias-state-success-primary) 30%, transparent);
 }
 .dsh-ps-badge[data-tone='official'] {
   color: var(--dsw-alias-label-secondary);
   background: var(--dsw-alias-bg-module-platform, var(--dsw-alias-bg-layer-2));
   border-color: var(--dsw-alias-border-l2);
+}
+.dsh-ps-badge[data-tone='update'] {
+  color: var(--dsw-alias-state-business-primary, var(--dsw-alias-brand-primary));
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary, var(--dsw-alias-brand-primary)) 15%, transparent);
+  border-color: color-mix(in srgb, var(--dsw-alias-state-business-primary, var(--dsw-alias-brand-primary)) 40%, transparent);
+  font-weight: 600;
+}
+.dsh-ps-badge[data-tone='warn'] {
+  color: var(--ps-warn-text);
+  background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 13%, transparent);
+  border-color: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 28%, transparent);
+}
+.dsh-ps-badge[data-tone='error'] {
+  color: var(--dsw-alias-state-error-primary);
+  background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 10%, transparent);
+  border-color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 28%, transparent);
+}
+.dsh-ps-feedback-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.dsh-ps-feedback {
+  margin: 0;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dsw-alias-label-secondary);
+  overflow-wrap: anywhere;
+}
+.dsh-ps-feedback[data-tone='success'] {
+  color: var(--ps-success-text);
+}
+.dsh-ps-feedback[data-tone='warn'] {
+  color: var(--ps-warn-text);
+}
+.dsh-ps-feedback[data-tone='error'] {
+  color: var(--dsw-alias-state-error-primary);
 }
 .dsh-ps-status {
   margin: 0;
@@ -427,6 +618,26 @@ window.__ModuleLoader__.load({
   background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 8%, transparent);
   font-size: 13px;
   color: var(--dsw-alias-label-primary);
+}
+.dsh-ps-error-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+@media (max-width: 480px) {
+  .dsh-ps-card {
+    padding: 10px 12px;
+    gap: 10px;
+  }
+  .dsh-ps-icon {
+    width: 32px;
+    height: 32px;
+    border-radius: 8px;
+  }
+  .dsh-ps-icon img {
+    width: 22px;
+    height: 22px;
+  }
 }
 `;
 
@@ -461,47 +672,658 @@ window.__ModuleLoader__.load({
       };
     }
 
-    function createStore() {
-      let state = { status: 'idle', refreshing: false, report: null, error: null };
+    function makeRequestId() {
+      if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+        return crypto.randomUUID();
+      }
+      return 'ps-' + Date.now() + '-' + Math.random().toString(36).slice(2, 10);
+    }
+
+    function cleanVersion(version) {
+      return String(version || '').replace(/^v/i, '');
+    }
+
+    function formatVersion(version) {
+      if (!version) return null;
+      return 'v' + cleanVersion(version);
+    }
+
+    function summarizeVersionList(list, includePrerelease) {
+      if (!list || list.status !== 'listed') {
+        return {
+          status: 'refused',
+          latestVersion: null,
+          registry: null,
+          publishedAt: null,
+          blockedVersion: null,
+          blockedRequirements: null,
+          reason: (list && list.reason) ? list.reason : null,
+        };
+      }
+      const versions = Array.isArray(list.versions) ? list.versions : [];
+      const registry = typeof list.registry === 'string' ? list.registry : null;
+      const usable = v => Boolean(v && v.bundle && !v.incompatible);
+      const stable = versions.find(v => usable(v) && !v.deprecated && !v.prerelease);
+      const pre = includePrerelease ? versions.find(v => usable(v) && !v.deprecated) : undefined;
+      const pick = stable || pre;
+      if (pick) {
+        return {
+          status: 'available',
+          latestVersion: pick.version,
+          registry,
+          publishedAt: typeof pick.publishedAt === 'string' ? pick.publishedAt : null,
+          blockedVersion: null,
+          blockedRequirements: null,
+          reason: null,
+        };
+      }
+      if (versions.length === 0) {
+        return {
+          status: 'latest',
+          latestVersion: null,
+          registry,
+          publishedAt: null,
+          blockedVersion: null,
+          blockedRequirements: null,
+          reason: null,
+        };
+      }
+      const blocked = versions.find(v => v && (!v.prerelease || includePrerelease) && v.incompatible);
+      if (blocked && blocked.incompatible) {
+        return {
+          status: 'blocked',
+          latestVersion: null,
+          registry,
+          publishedAt: null,
+          blockedVersion: blocked.version || null,
+          blockedRequirements: blocked.incompatible.requirements || null,
+          reason: null,
+        };
+      }
+      return {
+        status: 'none-installable',
+        latestVersion: null,
+        registry,
+        publishedAt: null,
+        blockedVersion: null,
+        blockedRequirements: null,
+        reason: null,
+      };
+    }
+
+    function isCheckableRegistryItem(item) {
+      if (!item) return false;
+      return item.updateMode === 'registry';
+    }
+
+    function availableUpdateFor(item, checkEntry) {
+      if (item.officialUpdateTarget && item.officialUpdateTarget.version !== item.version) {
+        return {
+          kind: 'official',
+          version: item.officialUpdateTarget.version,
+          registry: null,
+        };
+      }
+      if (
+        checkEntry
+        && checkEntry.phase === 'done'
+        && checkEntry.installedVersion === item.version
+        && checkEntry.summary
+        && checkEntry.summary.status === 'available'
+        && checkEntry.summary.latestVersion
+        && checkEntry.summary.latestVersion !== item.version
+      ) {
+        return {
+          kind: 'registry',
+          version: checkEntry.summary.latestVersion,
+          registry: checkEntry.summary.registry,
+        };
+      }
+      return null;
+    }
+
+    function createStore(ctx) {
+      let state = {
+        status: 'idle',
+        refreshing: false,
+        report: null,
+        error: null,
+        checks: {},
+        checkingProgress: null,
+        // Per-package active/settled mutation state:
+        //   { phase: 'running', kind: 'update'|'reload', step, requestId }
+        //   { phase: 'done', tone, key, params, openDetails?: boolean, pkgTitle?: string }
+        actions: {},
+        lastCheckedNone: false,
+      };
       const listeners = new Set();
-      let inflight = null;
+      let inflightLoad = null;
+      let inflightCheckAll = null;
+      const inflightSingleChecks = new Map();
+      let wantAutoCheck = false;
+      let canListVersionsNow = false;
+      let pendingInvalidate = false;
+      let disposed = false;
 
       function emit() {
+        if (disposed) return;
         for (const fn of listeners) fn();
       }
 
+      function patch(next) {
+        if (disposed) return;
+        state = { ...state, ...next };
+        emit();
+      }
+
+      function getPmRemote() {
+        const remote = ctx.get('remote');
+        if (remote && remote.pluginManager) return remote.pluginManager;
+        return ctx.get('remote.pluginManager') || null;
+      }
+
+      function isAnyMutationRunning() {
+        return Object.values(state.actions).some(a => a && a.phase === 'running');
+      }
+
+      function reconcileWithItems(items) {
+        const byName = new Map(items.map(it => [it.name, it]));
+        const nextChecks = {};
+        let checksChanged = false;
+        for (const [pkgName, entry] of Object.entries(state.checks)) {
+          const item = byName.get(pkgName);
+          if (!item || !isCheckableRegistryItem(item) || entry.installedVersion !== item.version) {
+            checksChanged = true;
+            continue;
+          }
+          nextChecks[pkgName] = entry;
+        }
+        // Drop stale completed action feedback if a package's version changed externally
+        const nextActions = {};
+        let actionsChanged = false;
+        for (const [pkgName, act] of Object.entries(state.actions)) {
+          if (!act) continue;
+          const item = byName.get(pkgName);
+          if (act.phase === 'done' && item && act.settledVersion && act.settledVersion !== item.version) {
+            actionsChanged = true;
+            continue;
+          }
+          nextActions[pkgName] = act;
+        }
+        if (checksChanged || actionsChanged) {
+          patch({
+            ...(checksChanged ? { checks: nextChecks } : {}),
+            ...(actionsChanged ? { actions: nextActions } : {}),
+          });
+        }
+      }
+
       async function load(force) {
-        if (!force && state.status === 'ready' && state.report) return;
-        if (inflight) return inflight;
+        if (!force && state.status === 'ready' && state.report) return state.report;
+        if (inflightLoad) return inflightLoad;
 
         const hasData = state.report !== null;
-        state = {
-          ...state,
+        patch({
           status: hasData ? state.status : 'loading',
           refreshing: true,
           error: null,
-        };
-        emit();
+        });
 
-        inflight = (async () => {
+        inflightLoad = (async () => {
           try {
             const res = await fetchHostApi();
             if (!res.ok) throw new Error('HTTP ' + res.status);
             const data = await res.json();
-            state = { status: 'ready', refreshing: false, report: data, error: null };
+            patch({ status: 'ready', refreshing: false, report: data, error: null });
+            reconcileWithItems(Array.isArray(data.items) ? data.items : []);
+            return data;
           } catch (err) {
-            state = {
+            patch({
               status: 'error',
               refreshing: false,
-              report: state.report,
               error: err instanceof Error ? err.message : String(err),
-            };
+            });
+            return null;
           } finally {
-            inflight = null;
-            emit();
+            inflightLoad = null;
           }
         })();
-        return inflight;
+        return inflightLoad;
+      }
+
+      async function checkOne(item) {
+        const pm = getPmRemote();
+        if (!pm || typeof pm.listVersions !== 'function' || !canListVersionsNow) return;
+        if (inflightSingleChecks.has(item.name)) return inflightSingleChecks.get(item.name);
+        if (isAnyMutationRunning()) return;
+
+        const targetVersionAtStart = item.version;
+        patch({
+          checks: {
+            ...state.checks,
+            [item.name]: { phase: 'checking', installedVersion: targetVersionAtStart },
+          },
+        });
+
+        const task = (async () => {
+          try {
+            const answer = await pm.listVersions(item.name, {});
+            if (disposed) return;
+            // Verify item still exists at the exact same version before publishing check result
+            const latestItems = state.report && Array.isArray(state.report.items) ? state.report.items : [];
+            const curItem = latestItems.find(it => it.name === item.name);
+            if (!curItem || curItem.version !== targetVersionAtStart || !isCheckableRegistryItem(curItem)) {
+              const cleaned = { ...state.checks };
+              delete cleaned[item.name];
+              patch({ checks: cleaned });
+              return;
+            }
+            const includePrerelease = Boolean(targetVersionAtStart && targetVersionAtStart.includes('-'));
+            const summary = answer && answer.ok
+              ? summarizeVersionList(answer.value, includePrerelease)
+              : {
+                  status: 'refused',
+                  latestVersion: null,
+                  registry: null,
+                  publishedAt: null,
+                  blockedVersion: null,
+                  blockedRequirements: null,
+                  reason: answer && answer.error ? answer.error.message : 'RPC error',
+                };
+            patch({
+              checks: {
+                ...state.checks,
+                [item.name]: {
+                  phase: 'done',
+                  installedVersion: targetVersionAtStart,
+                  summary,
+                  checkedAt: Date.now(),
+                },
+              },
+            });
+          } catch (err) {
+            if (disposed) return;
+            patch({
+              checks: {
+                ...state.checks,
+                [item.name]: {
+                  phase: 'done',
+                  installedVersion: targetVersionAtStart,
+                  summary: {
+                    status: 'refused',
+                    latestVersion: null,
+                    registry: null,
+                    publishedAt: null,
+                    blockedVersion: null,
+                    blockedRequirements: null,
+                    reason: err instanceof Error ? err.message : String(err),
+                  },
+                  checkedAt: Date.now(),
+                },
+              },
+            });
+          } finally {
+            inflightSingleChecks.delete(item.name);
+          }
+        })();
+        inflightSingleChecks.set(item.name, task);
+        return task;
+      }
+
+      async function checkTargets(targets) {
+        if (inflightCheckAll || disposed || !canListVersionsNow || !getPmRemote()) return;
+        if (targets.length === 0) {
+          patch({ lastCheckedNone: true });
+          return;
+        }
+        patch({ lastCheckedNone: false });
+        inflightCheckAll = (async () => {
+          for (let i = 0; i < targets.length; i++) {
+            if (disposed || isAnyMutationRunning()) return;
+            patch({ checkingProgress: { current: i + 1, total: targets.length } });
+            await checkOne(targets[i]);
+          }
+        })().finally(() => {
+          inflightCheckAll = null;
+          patch({ checkingProgress: null });
+        });
+        return inflightCheckAll;
+      }
+
+      async function checkUnchecked(report) {
+        if (!wantAutoCheck || !canListVersionsNow || !getPmRemote() || isAnyMutationRunning()) return;
+        const items = report && Array.isArray(report.items) ? report.items : [];
+        const unchecked = items.filter((it) => {
+          if (!isCheckableRegistryItem(it)) return false;
+          const existing = state.checks[it.name];
+          return !existing || existing.installedVersion !== it.version;
+        });
+        if (unchecked.length > 0) {
+          await checkTargets(unchecked);
+        }
+      }
+
+      async function checkAllAndRefresh() {
+        if (inflightCheckAll || isAnyMutationRunning()) return;
+        // Clear stale finished action banners on manual refresh/recheck
+        const activeOnly = {};
+        for (const [k, v] of Object.entries(state.actions)) {
+          if (v && v.phase === 'running') activeOnly[k] = v;
+        }
+        patch({ actions: activeOnly, lastCheckedNone: false });
+        const report = await load(true);
+        if (!report || !Array.isArray(report.items)) return;
+        if (!canListVersionsNow || !getPmRemote()) return;
+        const targets = report.items.filter(isCheckableRegistryItem);
+        await checkTargets(targets);
+      }
+
+      function onUpdateProgress(progress) {
+        if (!progress || !progress.requestId) return;
+        for (const [pkgName, act] of Object.entries(state.actions)) {
+          if (act && act.phase === 'running' && act.requestId === progress.requestId) {
+            patch({
+              actions: {
+                ...state.actions,
+                [pkgName]: { ...act, step: progress.step },
+              },
+            });
+            break;
+          }
+        }
+      }
+
+      async function settleAfterMutation(pkgName, checkItemAfter) {
+        pendingInvalidate = false;
+        const refreshed = await load(true);
+        const updatedItem = refreshed && Array.isArray(refreshed.items)
+          ? refreshed.items.find(it => it.name === pkgName)
+          : null;
+        if (updatedItem && state.actions[pkgName] && state.actions[pkgName].phase === 'done') {
+          patch({
+            actions: {
+              ...state.actions,
+              [pkgName]: { ...state.actions[pkgName], settledVersion: updatedItem.version },
+            },
+          });
+        }
+        if (checkItemAfter && updatedItem && isCheckableRegistryItem(updatedItem) && canListVersionsNow) {
+          await checkOne(updatedItem);
+        }
+      }
+
+      async function runRegistryUpdate(item, targetVersion, registry, displayTitle) {
+        const pm = getPmRemote();
+        if (!pm || typeof pm.updateBundle !== 'function') return;
+        if (isAnyMutationRunning()) return;
+
+        const requestId = makeRequestId();
+        patch({
+          actions: {
+            ...state.actions,
+            [item.name]: { phase: 'running', kind: 'update', step: 'checking', requestId, pkgTitle: displayTitle },
+          },
+        });
+
+        try {
+          const opts = { requestId };
+          if (registry !== undefined && registry !== null) opts.registry = registry;
+          const answer = await pm.updateBundle(item.name, targetVersion, opts);
+          if (!answer || !answer.ok) {
+            const msg = answer && answer.error ? answer.error.message : 'RPC error';
+            patch({
+              actions: {
+                ...state.actions,
+                [item.name]: { phase: 'done', tone: 'error', key: 'updateFailed', params: { reason: msg }, pkgTitle: displayTitle },
+              },
+            });
+            await settleAfterMutation(item.name, false);
+            return;
+          }
+
+          const res = answer.value;
+          const change = res && res.result;
+          const failed = !change || change.application === 'failed' || change.application === 'cancelled';
+          const restoreFailed = Boolean(res && res.restore && (res.restore.application === 'failed' || res.restore.application === 'cancelled'));
+
+          if (!failed) {
+            const isRestart = change.application === 'restart-required';
+            patch({
+              actions: {
+                ...state.actions,
+                [item.name]: {
+                  phase: 'done',
+                  tone: isRestart ? 'warn' : 'success',
+                  key: isRestart ? 'updateRestart' : 'updateDone',
+                  params: { version: cleanVersion(targetVersion) },
+                  pkgTitle: displayTitle,
+                },
+              },
+            });
+          } else if (!restoreFailed && change && Array.isArray(change.pendingBuilds) && change.pendingBuilds.length > 0) {
+            patch({
+              actions: {
+                ...state.actions,
+                [item.name]: {
+                  phase: 'done',
+                  tone: 'warn',
+                  key: 'updateNeedsBuildApproval',
+                  params: {},
+                  openDetails: true,
+                  pkgTitle: displayTitle,
+                },
+              },
+            });
+          } else if (res && res.restore && !restoreFailed) {
+            patch({
+              actions: {
+                ...state.actions,
+                [item.name]: { phase: 'done', tone: 'error', key: 'updateRestored', params: {}, pkgTitle: displayTitle },
+              },
+            });
+          } else {
+            const reason =
+              (change && change.error && (change.error.diagnostic || change.error.code))
+              || 'unknown error';
+            patch({
+              actions: {
+                ...state.actions,
+                [item.name]: { phase: 'done', tone: 'error', key: 'updateFailed', params: { reason }, pkgTitle: displayTitle },
+              },
+            });
+          }
+
+          await settleAfterMutation(item.name, true);
+        } catch (err) {
+          patch({
+            actions: {
+              ...state.actions,
+              [item.name]: {
+                phase: 'done',
+                tone: 'error',
+                key: 'updateFailed',
+                params: { reason: err instanceof Error ? err.message : String(err) },
+                pkgTitle: displayTitle,
+              },
+            },
+          });
+          await settleAfterMutation(item.name, false);
+        }
+      }
+
+      async function runOfficialTargetUpdate(item, displayTitle) {
+        const pm = getPmRemote();
+        const target = item.officialUpdateTarget;
+        if (!pm || !target || isAnyMutationRunning()) return;
+
+        patch({
+          actions: {
+            ...state.actions,
+            [item.name]: { phase: 'running', kind: 'update', step: 'removing', requestId: null, pkgTitle: displayTitle },
+          },
+        });
+
+        let removedOk = false;
+        try {
+          const removed = await pm.removeBundle(item.name);
+          if (!removed || !removed.ok) {
+            throw new Error(removed && removed.error ? removed.error.message : 'remove failed');
+          }
+          if (removed.value.application === 'failed' && (!removed.value.error || removed.value.error.code !== 'stop-profile')) {
+            throw new Error(removed.value.error ? (removed.value.error.diagnostic || removed.value.error.code) : 'remove failed');
+          }
+          removedOk = removed.value.application !== 'failed';
+
+          patch({
+            actions: {
+              ...state.actions,
+              [item.name]: { phase: 'running', kind: 'update', step: 'installing', requestId: null, pkgTitle: displayTitle },
+            },
+          });
+          const installed = await pm.installBundle(target.spec, {
+            enabled: item.enabled,
+            saveExact: !target.spec.startsWith('link:'),
+          });
+          if (!installed || !installed.ok) {
+            throw new Error(installed && installed.error ? installed.error.message : 'install failed');
+          }
+          const ch = installed.value;
+          if (ch.application === 'failed' || ch.application === 'cancelled') {
+            const hasPendingBuilds = Array.isArray(ch.pendingBuilds) && ch.pendingBuilds.length > 0;
+            // Roll back to previous spec if we already removed it
+            let restored = false;
+            if (removedOk && item.sourceSpec) {
+              patch({
+                actions: {
+                  ...state.actions,
+                  [item.name]: { phase: 'running', kind: 'update', step: 'restoring', requestId: null, pkgTitle: displayTitle },
+                },
+              });
+              const rb = await pm.installBundle(item.sourceSpec, { enabled: item.enabled, saveExact: !item.sourceSpec.startsWith('link:') });
+              restored = Boolean(rb && rb.ok && rb.value && rb.value.application !== 'failed' && rb.value.application !== 'cancelled');
+            }
+            if (restored && hasPendingBuilds) {
+              patch({
+                actions: {
+                  ...state.actions,
+                  [item.name]: {
+                    phase: 'done',
+                    tone: 'warn',
+                    key: 'updateNeedsBuildApproval',
+                    params: {},
+                    openDetails: true,
+                    pkgTitle: displayTitle,
+                  },
+                },
+              });
+            } else if (restored) {
+              patch({
+                actions: {
+                  ...state.actions,
+                  [item.name]: { phase: 'done', tone: 'error', key: 'updateRestored', params: {}, pkgTitle: displayTitle },
+                },
+              });
+            } else {
+              const reason = ch.error ? (ch.error.diagnostic || ch.error.code) : ch.application;
+              patch({
+                actions: {
+                  ...state.actions,
+                  [item.name]: { phase: 'done', tone: 'error', key: 'updateFailed', params: { reason }, pkgTitle: displayTitle },
+                },
+              });
+            }
+            await settleAfterMutation(item.name, false);
+            return;
+          }
+
+          const isRestart = ch.application === 'restart-required';
+          patch({
+            actions: {
+              ...state.actions,
+              [item.name]: {
+                phase: 'done',
+                tone: isRestart ? 'warn' : 'success',
+                key: isRestart ? 'updateRestart' : 'updateDone',
+                params: { version: cleanVersion(target.version) },
+                pkgTitle: displayTitle,
+              },
+            },
+          });
+          await settleAfterMutation(item.name, false);
+        } catch (err) {
+          patch({
+            actions: {
+              ...state.actions,
+              [item.name]: {
+                phase: 'done',
+                tone: 'error',
+                key: 'updateFailed',
+                params: { reason: err instanceof Error ? err.message : String(err) },
+                pkgTitle: displayTitle,
+              },
+            },
+          });
+          await settleAfterMutation(item.name, false);
+        }
+      }
+
+      async function runLocalReload(item, displayTitle) {
+        const pm = getPmRemote();
+        if (!pm || typeof pm.setBundleEnabled !== 'function' || isAnyMutationRunning()) return;
+        if (item.name === SELF_PACKAGE || item.readOnlyReason) return;
+
+        patch({
+          actions: {
+            ...state.actions,
+            [item.name]: { phase: 'running', kind: 'reload', step: 'installing', requestId: null, pkgTitle: displayTitle },
+          },
+        });
+
+        try {
+          // Using setBundleEnabled(name, true) recomposes the profile without overriding individual row switches.
+          const answer = await pm.setBundleEnabled(item.name, true);
+          if (!answer || !answer.ok) {
+            throw new Error(answer && answer.error ? answer.error.message : 'RPC error');
+          }
+          const ch = answer.value;
+          if (ch.application === 'failed') {
+            throw new Error(ch.error ? (ch.error.diagnostic || ch.error.code) : 'failed');
+          }
+          const isRestart = ch.application === 'restart-required';
+          patch({
+            actions: {
+              ...state.actions,
+              [item.name]: {
+                phase: 'done',
+                tone: isRestart ? 'warn' : 'success',
+                key: isRestart ? 'reloadRestart' : 'reloadDone',
+                params: {},
+                pkgTitle: displayTitle,
+              },
+            },
+          });
+          await settleAfterMutation(item.name, false);
+        } catch (err) {
+          patch({
+            actions: {
+              ...state.actions,
+              [item.name]: {
+                phase: 'done',
+                tone: 'error',
+                key: 'reloadFailed',
+                params: { reason: err instanceof Error ? err.message : String(err) },
+                pkgTitle: displayTitle,
+              },
+            },
+          });
+        }
+      }
+
+      function dismissAction(pkgName) {
+        if (!state.actions[pkgName]) return;
+        const next = { ...state.actions };
+        delete next[pkgName];
+        patch({ actions: next });
       }
 
       return {
@@ -510,11 +1332,47 @@ window.__ModuleLoader__.load({
           listeners.add(fn);
           return () => { listeners.delete(fn); };
         },
-        ensure() { void load(false); },
-        refresh() { void load(true); },
-        invalidate() {
-          if (state.status !== 'idle') void load(true);
+        ensure(autoCheck, canList) {
+          if (autoCheck) wantAutoCheck = true;
+          if (typeof canList === 'boolean') canListVersionsNow = canList;
+          void load(false).then((report) => {
+            if (report) void checkUnchecked(report);
+          });
         },
+        setCanListVersions(canList) {
+          const prev = canListVersionsNow;
+          canListVersionsNow = Boolean(canList);
+          if (!prev && canListVersionsNow && state.report) {
+            void checkUnchecked(state.report);
+          }
+        },
+        onRemoteReady() {
+          if (state.report) void checkUnchecked(state.report);
+        },
+        refreshAndCheck() { void checkAllAndRefresh(); },
+        retryLoad() {
+          void load(true).then((report) => {
+            if (report) void checkUnchecked(report);
+          });
+        },
+        checkOne(item) { void checkOne(item); },
+        runRegistryUpdate(item, version, registry, displayTitle) { void runRegistryUpdate(item, version, registry, displayTitle); },
+        runOfficialTargetUpdate(item, displayTitle) { void runOfficialTargetUpdate(item, displayTitle); },
+        runLocalReload(item, displayTitle) { void runLocalReload(item, displayTitle); },
+        dismissAction,
+        onUpdateProgress,
+        invalidate() {
+          if (state.status === 'idle') return;
+          // Defer invalidation while our own update is removing/installing so the card stays mounted with live step progress.
+          if (isAnyMutationRunning()) {
+            pendingInvalidate = true;
+            return;
+          }
+          void load(true).then((report) => {
+            if (report) void checkUnchecked(report);
+          });
+        },
+        dispose() { disposed = true; },
       };
     }
 
@@ -565,9 +1423,14 @@ window.__ModuleLoader__.load({
       return title.en || Object.values(title)[0] || item.name;
     }
 
-    function formatVersion(version) {
-      if (!version) return null;
-      return 'v' + String(version).replace(/^v/i, '');
+    function updateStepLabel(action, t) {
+      if (!action || action.phase !== 'running') return '';
+      if (action.kind === 'reload') return t('reloadingLocalBtn');
+      if (action.step === 'checking') return t('updateStepChecking');
+      if (action.step === 'removing') return t('updateStepRemoving');
+      if (action.step === 'installing') return t('updateStepInstalling');
+      if (action.step === 'restoring') return t('updateStepRestoring');
+      return t('updatingBtn');
     }
 
     function fallbackCopyText(text) {
@@ -609,10 +1472,10 @@ window.__ModuleLoader__.load({
     }
 
     function PluginGlyph({ src }) {
-      const [broken, setBroken] = useState(false);
-      if (src && !broken) {
+      const [failedSrc, setFailedSrc] = useState(null);
+      if (src && src !== failedSrc) {
         return h('span', { className: 'dsh-ps-icon', 'aria-hidden': 'true' },
-          h('img', { src, alt: '', onError: () => setBroken(true) })
+          h('img', { src, alt: '', onError: () => setFailedSrc(src) })
         );
       }
       return h('span', { className: 'dsh-ps-icon', 'aria-hidden': 'true' },
@@ -629,25 +1492,34 @@ window.__ModuleLoader__.load({
         ctx.effect(() => ctx.locale.register(NS, DICT), 'plugin-sources: locale');
         ctx.effect(mountStyle, 'plugin-sources: styles');
 
-        const store = createStore();
+        const store = createStore(ctx);
+        ctx.effect(() => () => store.dispose(), 'plugin-sources: store');
         const t = ctx.locale.bind(NS);
 
         ctx.effect(() => ctx.on('connection/reset', () => store.invalidate()), 'plugin-sources: connection reset');
-        ctx.inject(['remote'], (scope) => {
-          scope.effect(
-            () => scope.remote.$on('plugin-manager/changed', () => store.invalidate()),
-            'plugin-sources: plugin-manager changed',
-          );
+        ctx.inject(['remote', 'remote.pluginManager'], (scope) => {
+          scope.effect(() => {
+            const offChanged = scope.remote.$on('plugin-manager/changed', () => store.invalidate());
+            const offUpdate = scope.remote.$on('plugin-manager/update-state', (progress) => store.onUpdateProgress(progress));
+            return () => {
+              if (typeof offChanged === 'function') offChanged();
+              if (typeof offUpdate === 'function') offUpdate();
+            };
+          }, 'plugin-sources: plugin-manager events');
+          store.onRemoteReady();
         });
 
-        function useSourcesState(shouldFetch = true) {
+        function useSourcesState(shouldFetch = true, autoCheck = false, canList = false) {
           const [snap, setSnap] = useState(() => store.getSnapshot());
           useEffect(() => {
             setSnap(store.getSnapshot());
             const unsub = store.subscribe(() => setSnap(store.getSnapshot()));
-            if (shouldFetch) store.ensure();
+            if (shouldFetch) store.ensure(autoCheck, canList);
             return unsub;
-          }, [shouldFetch]);
+          }, [shouldFetch, autoCheck, canList]);
+          useEffect(() => {
+            if (autoCheck) store.setCanListVersions(canList);
+          }, [autoCheck, canList]);
           return snap;
         }
 
@@ -659,9 +1531,18 @@ window.__ModuleLoader__.load({
 
         function SourcesTab(props) {
           const localeRev = useActiveLocale();
-          const snap = useSourcesState(true);
+          const hasAccessFn = typeof props.useRemoteAccess === 'function';
+          const canListVersions = hasAccessFn ? Boolean(props.useRemoteAccess('pluginManager/listVersions')) : true;
+          const canUpdateRegistry = hasAccessFn ? Boolean(props.useRemoteAccess('pluginManager/updateBundle')) : true;
+          const canRemove = hasAccessFn ? Boolean(props.useRemoteAccess('pluginManager/removeBundle')) : true;
+          const canInstall = hasAccessFn ? Boolean(props.useRemoteAccess('pluginManager/installBundle')) : true;
+          const canSetBundle = hasAccessFn ? Boolean(props.useRemoteAccess('pluginManager/setBundleEnabled')) : true;
+          const canUpdateOfficial = canRemove && canInstall;
+
+          const snap = useSourcesState(true, true, canListVersions);
           const [filter, setFilter] = useState('all');
-          const [copyState, setCopyState] = useState(null); // { key: string, ok: boolean } | null
+          const [confirmingPkg, setConfirmingPkg] = useState(null);
+          const [copyState, setCopyState] = useState(null);
           const copyTimerRef = useRef(null);
 
           useEffect(() => () => {
@@ -683,6 +1564,30 @@ window.__ModuleLoader__.load({
 
           const report = snap.report;
           const items = report ? report.items : [];
+          const checks = snap.checks || {};
+          const actions = snap.actions || {};
+          const anyActionRunning = Object.values(actions).some(a => a && a.phase === 'running');
+
+          const updatableCount = useMemo(() => {
+            let n = 0;
+            for (const item of items) {
+              if (availableUpdateFor(item, checks[item.name])) n += 1;
+            }
+            return n;
+          }, [items, checks]);
+
+          const anyChecked = useMemo(
+            () => items.some(it => checks[it.name] && checks[it.name].phase === 'done'),
+            [items, checks],
+          );
+
+          // Any finished error/warning whose package disappeared from report.items (e.g. failed update & restore)
+          const orphanedAlerts = useMemo(() => {
+            const present = new Set(items.map(it => it.name));
+            return Object.entries(actions)
+              .filter(([pkgName, act]) => act && act.phase === 'done' && !present.has(pkgName))
+              .map(([pkgName, act]) => ({ pkgName, act }));
+          }, [items, actions]);
 
           const groups = useMemo(() => {
             const defs = [
@@ -692,10 +1597,24 @@ window.__ModuleLoader__.load({
               { id: 'official', labelKey: 'catOfficial', dot: 'dsh-ps-dot-official' },
             ];
             return defs
-              .filter(g => filter === 'all' || filter === g.id)
-              .map(g => ({ ...g, label: t(g.labelKey), items: items.filter(item => item.category === g.id) }))
+              .filter(g => filter === 'all' || filter === 'updates' || filter === g.id)
+              .map((g) => {
+                const groupItems = items
+                  .filter((item) => {
+                    if (item.category !== g.id) return false;
+                    if (filter === 'updates') return Boolean(availableUpdateFor(item, checks[item.name]));
+                    return true;
+                  })
+                  // Surface updatable cards first inside each group so updates stand out immediately
+                  .sort((a, b) => {
+                    const aUp = availableUpdateFor(a, checks[a.name]) ? 0 : 1;
+                    const bUp = availableUpdateFor(b, checks[b.name]) ? 0 : 1;
+                    return aUp - bUp;
+                  });
+                return { ...g, label: t(g.labelKey), items: groupItems };
+              })
               .filter(g => g.items.length > 0);
-          }, [items, filter, localeRev]);
+          }, [items, checks, filter, localeRev]);
 
           if (snap.status === 'loading' && !report) {
             return h('section', { className: 'dsh-ps-wrap', 'data-plugin-sources-tab': '' },
@@ -707,23 +1626,32 @@ window.__ModuleLoader__.load({
             return h('section', { className: 'dsh-ps-wrap', 'data-plugin-sources-tab': '' },
               h('div', { className: 'dsh-ps-error', role: 'alert' },
                 h('span', null, t('error')),
-                h('button', { type: 'button', className: 'dsh-ps-btn', onClick: () => store.refresh() }, t('retry'))
+                h('button', { type: 'button', className: 'dsh-ps-btn', onClick: () => store.retryLoad() }, t('retry'))
               )
             );
           }
 
           const counts = report ? report.counts : { total: 0, mine: 0, local: 0, public: 0, official: 0 };
           const pills = [
-            { id: 'all', count: counts.total, label: t('summaryAll', { count: String(counts.total) }), dot: null },
-            { id: 'mine', count: counts.mine, label: `${t('catMine')} (${counts.mine})`, dot: 'dsh-ps-dot-mine' },
-            { id: 'local', count: counts.local, label: `${t('catLocal')} (${counts.local})`, dot: 'dsh-ps-dot-local' },
-            { id: 'public', count: counts.public, label: `${t('catPublic')} (${counts.public})`, dot: 'dsh-ps-dot-public' },
-            { id: 'official', count: counts.official, label: `${t('catOfficial')} (${counts.official})`, dot: 'dsh-ps-dot-official' },
+            { id: 'all', count: counts.total, label: t('summaryAll', { count: String(counts.total) }), dot: null, highlight: false },
+            { id: 'updates', count: updatableCount, label: t('filterUpdates', { count: String(updatableCount) }), dot: 'dsh-ps-dot-updates', highlight: updatableCount > 0 },
+            { id: 'mine', count: counts.mine, label: `${t('catMine')} (${counts.mine})`, dot: 'dsh-ps-dot-mine', highlight: false },
+            { id: 'local', count: counts.local, label: `${t('catLocal')} (${counts.local})`, dot: 'dsh-ps-dot-local', highlight: false },
+            { id: 'public', count: counts.public, label: `${t('catPublic')} (${counts.public})`, dot: 'dsh-ps-dot-public', highlight: false },
+            { id: 'official', count: counts.official, label: `${t('catOfficial')} (${counts.official})`, dot: 'dsh-ps-dot-official', highlight: false },
           ];
 
           const emptyMessage = filter === 'all'
             ? t('emptyAll')
-            : (filter === 'mine' ? t('emptyMineHint') : t('emptyCategory'));
+            : (filter === 'updates'
+                ? t('emptyUpdates')
+                : (filter === 'mine' ? t('emptyMineHint') : t('emptyCategory')));
+
+          const progress = snap.checkingProgress;
+          const isChecking = Boolean(progress);
+          const checkButtonLabel = isChecking
+            ? t('checkingProgress', { current: String(progress.current), total: String(progress.total) })
+            : (snap.refreshing ? t('refreshing') : t('checkUpdates'));
 
           return h('section', { className: 'dsh-ps-wrap', 'data-plugin-sources-tab': '' },
             h('div', { className: 'dsh-ps-topbar' },
@@ -735,6 +1663,7 @@ window.__ModuleLoader__.load({
                     className: 'dsh-ps-pill',
                     'aria-pressed': filter === p.id,
                     'data-empty': p.id !== 'all' && p.count === 0 ? 'true' : 'false',
+                    'data-highlight': p.highlight ? 'true' : 'false',
                     onClick: () => setFilter(p.id),
                   },
                     p.dot ? h('span', { className: 'dsh-ps-pill-dot ' + p.dot, 'aria-hidden': 'true' }) : null,
@@ -745,20 +1674,50 @@ window.__ModuleLoader__.load({
               h('button', {
                 type: 'button',
                 className: 'dsh-ps-refresh',
-                disabled: snap.refreshing,
-                'aria-busy': snap.refreshing,
-                onClick: () => store.refresh(),
-              }, snap.refreshing ? t('refreshing') : t('refresh'))
+                disabled: isChecking || snap.refreshing || anyActionRunning,
+                'aria-busy': isChecking || snap.refreshing,
+                onClick: () => {
+                  setConfirmingPkg(null);
+                  store.refreshAndCheck();
+                },
+              }, checkButtonLabel)
             ),
             snap.status === 'error' && report
               ? h('div', { className: 'dsh-ps-error', role: 'alert' },
                   h('span', null, t('error')),
-                  h('button', { type: 'button', className: 'dsh-ps-btn', onClick: () => store.refresh() }, t('retry'))
+                  h('button', { type: 'button', className: 'dsh-ps-btn', onClick: () => store.retryLoad() }, t('retry'))
                 )
               : null,
-            report && report.ownOwners && report.ownOwners.length > 0
-              ? h('p', { className: 'dsh-ps-hint' }, t('ownOwnersHint', { owners: report.ownOwners.join(', ') }))
-              : null,
+            orphanedAlerts.map(({ pkgName, act }) =>
+              h('div', { key: pkgName, className: 'dsh-ps-error', role: 'alert' },
+                h('span', null, (act.pkgTitle || pkgName) + ' — ' + t(act.key, act.params)),
+                h('span', { className: 'dsh-ps-error-actions' },
+                  h('button', {
+                    type: 'button',
+                    className: 'dsh-ps-btn',
+                    onClick: () => store.dismissAction(pkgName),
+                  }, t('dismiss'))
+                )
+              )
+            ),
+            h('div', { className: 'dsh-ps-subbar' },
+              report && report.ownOwners && report.ownOwners.length > 0
+                ? h('p', { className: 'dsh-ps-hint' }, t('ownOwnersHint', { owners: report.ownOwners.join(', ') }))
+                : null,
+              h('div', { className: 'dsh-ps-live', role: 'status', 'aria-live': 'polite' },
+                !isChecking && updatableCount > 0 && filter !== 'updates'
+                  ? h('button', {
+                      type: 'button',
+                      className: 'dsh-ps-jump-btn',
+                      onClick: () => setFilter('updates'),
+                    }, t('updatesJumpBtn', { count: String(updatableCount) }))
+                  : (!isChecking && updatableCount === 0 && anyChecked
+                      ? h('p', { className: 'dsh-ps-summary-note' }, t('updatesBannerNone'))
+                      : (!isChecking && snap.lastCheckedNone
+                          ? h('p', { className: 'dsh-ps-summary-note' }, t('updatesNoCheckable'))
+                          : null))
+              )
+            ),
             groups.length === 0
               ? h('p', { className: 'dsh-ps-status', role: 'status', 'aria-live': 'polite' }, emptyMessage)
               : groups.map(group =>
@@ -774,12 +1733,172 @@ window.__ModuleLoader__.load({
                       const title = resolveTitle(item, ctx.locale);
                       const versionLabel = formatVersion(item.version);
                       const iconSrc = item.meta && typeof item.meta.icon === 'string' ? item.meta.icon : null;
+                      const checkEntry = checks[item.name];
+                      const actionEntry = actions[item.name];
+                      const isActionRunning = Boolean(actionEntry && actionEntry.phase === 'running');
+                      const avail = availableUpdateFor(item, checkEntry);
+                      const checkable = isCheckableRegistryItem(item);
+                      const isSelf = item.name === SELF_PACKAGE;
+                      const isConfirming = confirmingPkg === item.name && Boolean(avail) && !isActionRunning;
                       const copiedForThis = copyState && copyState.key === item.name ? copyState : null;
                       const copyLabel = copiedForThis
                         ? (copiedForThis.ok ? t('copied') : t('copyFailed'))
                         : t('copyInstall');
 
-                      return h('li', { key: item.name, className: 'dsh-ps-card', 'data-cat': item.category },
+                      // Error badge is independent so version checks never hide incompatibility or bundle errors
+                      const errorBadge = item.errorCode
+                        ? h('span', { className: 'dsh-ps-badge', 'data-tone': 'error' },
+                            item.errorCode === 'incompatible-version' ? t('badgeIncompatible') : t('badgeProblem'))
+                        : null;
+
+                      // Reserve update status badge strictly for actionable/non-nominal states
+                      let updateBadge = null;
+                      if (avail) {
+                        updateBadge = h('span', { className: 'dsh-ps-badge', 'data-tone': 'update' },
+                          t('badgeUpdateAvailable', { version: cleanVersion(avail.version) }));
+                      } else if (checkEntry && checkEntry.phase === 'checking') {
+                        updateBadge = h('span', { className: 'dsh-ps-badge', 'data-tone': 'official' }, t('badgeChecking'));
+                      } else if (checkEntry && checkEntry.phase === 'done' && checkEntry.summary) {
+                        const st = checkEntry.summary.status;
+                        if (st === 'blocked') {
+                          updateBadge = h('span', { className: 'dsh-ps-badge', 'data-tone': 'warn' }, t('badgeUpdateBlocked'));
+                        } else if (st === 'refused') {
+                          updateBadge = h('span', {
+                            className: 'dsh-ps-badge',
+                            'data-tone': 'error',
+                            title: checkEntry.summary.reason || '',
+                          }, t('badgeCheckFailed'));
+                        }
+                      }
+
+                      // Build primary update / confirm / reload / retry action controls
+                      const primaryButtons = [];
+                      if (avail) {
+                        const canDirectUpdate = !isSelf && (
+                          (avail.kind === 'official' && canUpdateOfficial)
+                          || (avail.kind === 'registry' && item.updateMode === 'registry' && canUpdateRegistry)
+                        );
+                        if (canDirectUpdate) {
+                          if (isActionRunning) {
+                            primaryButtons.push(
+                              h('button', {
+                                key: 'updating',
+                                type: 'button',
+                                className: 'dsh-ps-btn',
+                                'data-variant': 'primary',
+                                disabled: true,
+                                'aria-busy': true,
+                              }, updateStepLabel(actionEntry, t))
+                            );
+                          } else if (isConfirming) {
+                            const fromVer = cleanVersion(item.version);
+                            const toVer = cleanVersion(avail.version);
+                            primaryButtons.push(
+                              h('button', {
+                                key: 'confirm',
+                                type: 'button',
+                                className: 'dsh-ps-btn',
+                                'data-variant': 'primary',
+                                disabled: anyActionRunning,
+                                'aria-label': t('confirmUpdateAria', { name: title, from: fromVer, to: toVer }),
+                                onClick: () => {
+                                  setConfirmingPkg(null);
+                                  if (avail.kind === 'official') {
+                                    store.runOfficialTargetUpdate(item, title);
+                                  } else {
+                                    store.runRegistryUpdate(item, avail.version, avail.registry, title);
+                                  }
+                                },
+                              }, t('confirmUpdateBtn', { from: fromVer, to: toVer })),
+                              h('button', {
+                                key: 'cancel',
+                                type: 'button',
+                                className: 'dsh-ps-btn',
+                                onClick: () => setConfirmingPkg(null),
+                              }, t('cancel'))
+                            );
+                          } else {
+                            const toVer = cleanVersion(avail.version);
+                            primaryButtons.push(
+                              h('button', {
+                                key: 'update',
+                                type: 'button',
+                                className: 'dsh-ps-btn',
+                                'data-variant': 'primary',
+                                disabled: anyActionRunning,
+                                'aria-label': t('updateBtnAria', { name: title, version: toVer }),
+                                onClick: () => setConfirmingPkg(item.name),
+                              }, t('updateBtn', { version: toVer }))
+                            );
+                          }
+                        } else {
+                          primaryButtons.push(
+                            h('button', {
+                              key: 'open-for-update',
+                              type: 'button',
+                              className: 'dsh-ps-btn',
+                              'data-variant': 'primary',
+                              onClick: () => { if (typeof openPackage === 'function') openPackage(item.name); },
+                            }, t('openDetailsBtn'))
+                          );
+                        }
+                      } else if (item.installMethod === 'local' && item.enabled && !item.readOnlyReason && !isSelf && canSetBundle) {
+                        primaryButtons.push(
+                          h('button', {
+                            key: 'reload',
+                            type: 'button',
+                            className: 'dsh-ps-btn',
+                            disabled: anyActionRunning,
+                            'aria-busy': isActionRunning,
+                            'aria-label': t('reloadLocalAria', { name: title }),
+                            onClick: () => store.runLocalReload(item, title),
+                          }, isActionRunning ? updateStepLabel(actionEntry, t) : t('reloadLocalBtn'))
+                        );
+                      } else if (checkEntry && checkEntry.phase === 'done' && checkEntry.summary && checkEntry.summary.status === 'refused' && checkable && canListVersions) {
+                        primaryButtons.push(
+                          h('button', {
+                            key: 'recheck',
+                            type: 'button',
+                            className: 'dsh-ps-btn',
+                            disabled: anyActionRunning,
+                            'aria-label': t('recheckOneAria', { name: title }),
+                            onClick: () => store.checkOne(item),
+                          }, t('recheckOne'))
+                        );
+                      } else if (item.errorCode) {
+                        primaryButtons.push(
+                          h('button', {
+                            key: 'open-err',
+                            type: 'button',
+                            className: 'dsh-ps-btn',
+                            onClick: () => { if (typeof openPackage === 'function') openPackage(item.name); },
+                          }, t('openDetailsBtn'))
+                        );
+                      }
+
+                      const actionFeedback = actionEntry && actionEntry.phase === 'done'
+                        ? h('div', { className: 'dsh-ps-feedback-row' },
+                            h('p', {
+                              className: 'dsh-ps-feedback',
+                              'data-tone': actionEntry.tone,
+                              role: actionEntry.tone === 'error' ? 'alert' : 'status',
+                            }, t(actionEntry.key, actionEntry.params)),
+                            actionEntry.openDetails
+                              ? h('button', {
+                                  type: 'button',
+                                  className: 'dsh-ps-btn',
+                                  onClick: () => { if (typeof openPackage === 'function') openPackage(item.name); },
+                                }, t('openDetailsBtn'))
+                              : null
+                          )
+                        : null;
+
+                      return h('li', {
+                        key: item.name,
+                        className: 'dsh-ps-card',
+                        'data-cat': item.category,
+                        'data-has-update': avail ? 'true' : 'false',
+                      },
                         h(PluginGlyph, { src: iconSrc }),
                         h('div', { className: 'dsh-ps-card-body' },
                           h('div', { className: 'dsh-ps-card-top' },
@@ -790,7 +1909,9 @@ window.__ModuleLoader__.load({
                                 onClick: () => { if (typeof openPackage === 'function') openPackage(item.name); },
                               }, title),
                               h('span', { className: 'dsh-ps-badge', 'data-tone': badge.tone }, badge.label),
-                              versionLabel ? h('span', { className: 'dsh-ps-pkg' }, versionLabel) : null
+                              versionLabel ? h('span', { className: 'dsh-ps-pkg' }, versionLabel) : null,
+                              errorBadge,
+                              updateBadge
                             ),
                             h('span', { className: 'dsh-ps-state', 'data-enabled': item.enabled ? 'true' : 'false' },
                               h('span', { className: 'dsh-ps-state-dot', 'aria-hidden': 'true' }),
@@ -821,16 +1942,21 @@ window.__ModuleLoader__.load({
                                 )
                               : null
                           ),
-                          item.installSpec
+                          (primaryButtons.length > 0 || item.installSpec)
                             ? h('div', { className: 'dsh-ps-actions' },
-                                h('button', {
-                                  type: 'button',
-                                  className: 'dsh-ps-btn',
-                                  title: item.installSpec,
-                                  onClick: () => onCopy(item.name, item.installSpec),
-                                }, copyLabel)
+                                ...primaryButtons,
+                                item.installSpec
+                                  ? h('button', {
+                                      type: 'button',
+                                      className: 'dsh-ps-btn',
+                                      title: item.installSpec,
+                                      'aria-label': t('copyInstallAria', { name: title }),
+                                      onClick: () => onCopy(item.name, item.installSpec),
+                                    }, copyLabel)
+                                  : null
                               )
-                            : null
+                            : null,
+                          actionFeedback
                         )
                       );
                     })
@@ -846,7 +1972,7 @@ window.__ModuleLoader__.load({
           const isBundle = Boolean(subject && subject.kind === 'bundle' && subject.pkg);
           const pkg = isBundle ? subject.pkg : null;
           const needsReport = Boolean(pkg && pkg.installed);
-          const snap = useSourcesState(needsReport);
+          const snap = useSourcesState(needsReport, false, false);
 
           if (!pkg) return null;
 

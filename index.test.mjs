@@ -11,7 +11,9 @@ import {
   extractLocalPath,
   parseGitHubRef,
   readGitOriginUrl,
+  resolveOfficialUpdateTarget,
   sanitizeSpec,
+  summarizeVersionList,
 } from './sources.js'
 import { API_PATH, apply, inject, name } from './index.js'
 
@@ -77,7 +79,85 @@ test('readGitOriginUrl extracts origin remote from .git/config and walks up mono
   }
 })
 
-test('buildPluginSourcesReport classifies mine, local, public, and official plugins accurately', () => {
+test('summarizeVersionList picks newest compatible non-deprecated version or reports blocked/latest/refused', () => {
+  const avail = summarizeVersionList({
+    status: 'listed',
+    installed: '1.3.3',
+    registry: 'https://registry.npmjs.org/',
+    versions: [
+      { version: '2.0.0-beta.1', bundle: true, prerelease: true },
+      { version: '1.4.0', bundle: true, prerelease: false, deprecated: 'bad release' },
+      { version: '1.3.9', bundle: true, prerelease: false, publishedAt: '2026-12-15T10:00:00.000Z' },
+    ],
+  })
+  assert.equal(avail.status, 'available')
+  assert.equal(avail.latestVersion, '1.3.9')
+  assert.equal(avail.registry, 'https://registry.npmjs.org/')
+
+  const prereleaseAllowed = summarizeVersionList({
+    status: 'listed',
+    installed: '0.3.0-rc.2',
+    registry: null,
+    versions: [
+      { version: '0.3.0-rc.3', bundle: true, prerelease: true },
+    ],
+  }, { includePrerelease: true })
+  assert.equal(prereleaseAllowed.status, 'available')
+  assert.equal(prereleaseAllowed.latestVersion, '0.3.0-rc.3')
+
+  const blocked = summarizeVersionList({
+    status: 'listed',
+    installed: '1.0.0',
+    registry: null,
+    versions: [
+      { version: '2.0.0', bundle: true, prerelease: false, incompatible: { version: '2.0.0', requirements: { dsh: '>=0.4.0' } } },
+    ],
+  })
+  assert.equal(blocked.status, 'blocked')
+  assert.equal(blocked.blockedVersion, '2.0.0')
+
+  const latest = summarizeVersionList({ status: 'listed', installed: '1.0.0', registry: null, versions: [] })
+  assert.equal(latest.status, 'latest')
+
+  const noneInstallable = summarizeVersionList({
+    status: 'listed',
+    installed: '1.0.0',
+    registry: null,
+    versions: [{ version: '2.0.0-alpha.1', bundle: true, prerelease: true }],
+  })
+  assert.equal(noneInstallable.status, 'none-installable')
+
+  const refused = summarizeVersionList({ status: 'refused', problem: 'network', reason: 'offline' })
+  assert.equal(refused.status, 'refused')
+  assert.equal(refused.reason, 'offline')
+})
+
+test('resolveOfficialUpdateTarget detects outdated official add-on targets', () => {
+  assert.deepEqual(
+    resolveOfficialUpdateTarget({
+      installed: true,
+      removable: true,
+      availability: 'profile',
+      version: '0.3.0-rc.2',
+      source: '@deepseek-ai/dsh-subagent-codex@0.3.0-rc.2',
+      installTarget: { spec: '@deepseek-ai/dsh-subagent-codex@0.3.0-rc.3', version: '0.3.0-rc.3' },
+    }),
+    { spec: '@deepseek-ai/dsh-subagent-codex@0.3.0-rc.3', version: '0.3.0-rc.3' },
+  )
+  assert.equal(
+    resolveOfficialUpdateTarget({
+      installed: true,
+      removable: true,
+      availability: 'profile',
+      version: '0.3.0-rc.3',
+      source: '@deepseek-ai/dsh-subagent-codex@0.3.0-rc.3',
+      installTarget: { spec: '@deepseek-ai/dsh-subagent-codex@0.3.0-rc.3', version: '0.3.0-rc.3' },
+    }),
+    null,
+  )
+})
+
+test('buildPluginSourcesReport classifies mine, local, public, and official plugins with update metadata', () => {
   const root = mkdtempSync(join(tmpdir(), 'dsh-ps-prof-'))
   try {
     const mineLocalDir = join(root, 'my-github-plugin')
@@ -122,15 +202,22 @@ test('buildPluginSourcesReport classifies mine, local, public, and official plug
 
     const bundles = [
       { name: '@deepseek-ai/dsh-base', installed: false, official: false, enabled: true, availability: 'installation' },
-      { name: '@local/my-github-plugin', installed: true, official: false, enabled: true, version: '1.0.0', source: `link:${mineLocalDir}` },
-      { name: '@local/local-only-plugin', installed: true, official: false, enabled: true, version: '0.1.0', source: `link:${pureLocalDir}` },
-      { name: '@local/cloned-third-party', installed: true, official: false, enabled: true, version: '0.2.0', source: `link:${thirdPartyLocalDir}` },
-      { name: 'dsh-pet', installed: true, official: false, enabled: true, version: '0.4.14', source: 'dsh-pet@0.4.14' },
-      { name: 'my-remote-plugin', installed: true, official: false, enabled: false, version: '1.2.0', source: 'github:SZC1024/my-remote-plugin#v1.2.0' },
-      { name: '@deepseek-ai/dsh-feishu', installed: true, official: false, enabled: false, version: '0.3.0-rc.2', source: '@deepseek-ai/dsh-feishu@0.3.0-rc.2' },
+      {
+        name: '@local/my-github-plugin', installed: true, official: false, enabled: true, removable: true,
+        version: '1.0.0', source: `link:${mineLocalDir}`,
+        rows: [{ rowId: 'my-gh', moduleName: '@local/my-github-plugin', entryId: 'include:my-gh' }],
+      },
+      { name: '@local/local-only-plugin', installed: true, official: false, enabled: true, removable: true, version: '0.1.0', source: `link:${pureLocalDir}`, rows: [] },
+      { name: '@local/cloned-third-party', installed: true, official: false, enabled: true, removable: true, version: '0.2.0', source: `link:${thirdPartyLocalDir}`, rows: [] },
+      { name: 'dsh-pet', installed: true, official: false, enabled: true, removable: true, update: 'registry', version: '0.4.14', source: 'dsh-pet@0.4.14', rows: [] },
+      { name: 'my-remote-plugin', installed: true, official: false, enabled: false, removable: true, update: 'git', version: '1.2.0', source: 'github:SZC1024/my-remote-plugin#v1.2.0', rows: [] },
+      {
+        name: '@deepseek-ai/dsh-feishu', installed: true, official: false, enabled: false, removable: true,
+        update: 'registry', version: '0.3.0-rc.2', source: '@deepseek-ai/dsh-feishu@0.3.0-rc.2',
+        error: { code: 'incompatible-version' }, rows: [],
+      },
     ]
 
-    // With explicit ownOwners, third-party cloned local plugin stays 'local' instead of polluting ownOwners
     const report = buildPluginSourcesReport(bundles, { profileDir, ownOwners: ['SZC1024'] })
     assert.deepEqual(report.ownOwners, ['szc1024'])
     assert.deepEqual(report.counts, { total: 6, mine: 2, local: 2, public: 1, official: 1 })
@@ -139,10 +226,12 @@ test('buildPluginSourcesReport classifies mine, local, public, and official plug
     assert.equal(byName['@local/my-github-plugin'].category, 'mine')
     assert.equal(byName['@local/my-github-plugin'].installMethod, 'local')
     assert.equal(byName['@local/my-github-plugin'].installSpec, 'github:SZC1024/my-github-plugin')
+    assert.equal(byName['@local/my-github-plugin'].primaryEntryId, 'include:my-gh')
+    assert.equal(byName['@local/my-github-plugin'].updateMode, null)
 
     assert.equal(byName['my-remote-plugin'].category, 'mine')
     assert.equal(byName['my-remote-plugin'].installMethod, 'git')
-    assert.equal(byName['my-remote-plugin'].installSpec, 'github:SZC1024/my-remote-plugin#v1.2.0')
+    assert.equal(byName['my-remote-plugin'].updateMode, 'git')
 
     assert.equal(byName['@local/local-only-plugin'].category, 'local')
     assert.equal(byName['@local/local-only-plugin'].github, null)
@@ -153,9 +242,12 @@ test('buildPluginSourcesReport classifies mine, local, public, and official plug
     assert.equal(byName['dsh-pet'].category, 'public')
     assert.equal(byName['dsh-pet'].github?.slug, 'PC2005-cloud/dsh-pet')
     assert.equal(byName['dsh-pet'].installSpec, 'dsh-pet@0.4.14')
+    assert.equal(byName['dsh-pet'].updateMode, 'registry')
 
     assert.equal(byName['@deepseek-ai/dsh-feishu'].category, 'official')
     assert.equal(byName['@deepseek-ai/dsh-feishu'].installSpec, '@deepseek-ai/dsh-feishu@0.3.0-rc.2')
+    assert.equal(byName['@deepseek-ai/dsh-feishu'].updateMode, 'registry')
+    assert.equal(byName['@deepseek-ai/dsh-feishu'].errorCode, 'incompatible-version')
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
@@ -187,7 +279,7 @@ test('apply registers GET route on ctx.connection.fetch and disposes cleanly', a
     pluginManager: {
       async listBundles() {
         return [
-          { name: 'dsh-pet', installed: true, official: false, enabled: true, version: '0.4.14', source: 'dsh-pet@0.4.14' },
+          { name: 'dsh-pet', installed: true, official: false, enabled: true, update: 'registry', version: '0.4.14', source: 'dsh-pet@0.4.14' },
         ]
       },
     },
@@ -209,6 +301,7 @@ test('apply registers GET route on ctx.connection.fetch and disposes cleanly', a
   assert.equal(payload.counts.total, 1)
   assert.equal(payload.items[0].name, 'dsh-pet')
   assert.equal(payload.items[0].category, 'public')
+  assert.equal(payload.items[0].updateMode, 'registry')
 
   assert.equal(disposed, false)
   effectCleanup()
@@ -237,6 +330,7 @@ test('manifest, locales, patch, client bundle, and icon satisfy DSH packaging co
   assert.doesNotMatch(clientCode, /@deepseek-ai\/dsh-client-ui-primitives/)
   assert.doesNotMatch(clientCode, /require\(['"]@deepseek-ai\//)
   assert.doesNotMatch(clientCode, /role:\s*'tablist'/)
+  assert.doesNotMatch(clientCode, /#ffffff/i)
 
   const en = JSON.parse(readFileSync(join(pkgDir, 'locale/en.json'), 'utf8'))
   const zh = JSON.parse(readFileSync(join(pkgDir, 'locale/zh.json'), 'utf8'))
