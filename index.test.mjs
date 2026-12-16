@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url'
 import {
   buildPluginSourcesReport,
   classifyPluginSource,
+  computeLocalDirFingerprint,
   detectInstallMethod,
   extractLocalPath,
   parseGitHubRef,
@@ -283,6 +284,9 @@ test('apply registers GET route on ctx.connection.fetch and disposes cleanly', a
         ]
       },
     },
+    on() {
+      return () => {}
+    },
     inject(deps, cb) {
       assert.deepEqual(deps, ['connection'])
       cb(mockScope)
@@ -331,6 +335,9 @@ test('manifest, locales, patch, client bundle, and icon satisfy DSH packaging co
   assert.doesNotMatch(clientCode, /require\(['"]@deepseek-ai\//)
   assert.doesNotMatch(clientCode, /role:\s*'tablist'/)
   assert.doesNotMatch(clientCode, /#ffffff/i)
+  // Guard against Cordis 4 strict-inject regression: never read dotted remote.pluginManager on uninjected outer ctx
+  assert.doesNotMatch(clientCode, /ctx\.get\(['"]remote\.pluginManager['"]\)/)
+  assert.match(clientCode, /store\.setPmRemote\(scope\.remote\.pluginManager\)/)
 
   const en = JSON.parse(readFileSync(join(pkgDir, 'locale/en.json'), 'utf8'))
   const zh = JSON.parse(readFileSync(join(pkgDir, 'locale/zh.json'), 'utf8'))
@@ -352,4 +359,32 @@ test('classifyPluginSource treats explicit ownOwners case-insensitively', () => 
     ),
     'mine',
   )
+})
+
+test('computeLocalDirFingerprint detects disk changes for local plugins and clears when matching baseline', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsh-ps-fp-'))
+  try {
+    writeFileSync(join(dir, 'index.js'), 'export function apply() {}', 'utf8')
+    const fp1 = computeLocalDirFingerprint(dir)
+    assert.ok(fp1 && fp1.includes('index.js:'))
+
+    const bundles = [
+      { name: '@local/demo', installed: true, official: false, enabled: true, version: '1.0.0', source: `link:${dir}`, rows: [] },
+    ]
+    const baselines = new Map([['@local/demo', fp1]])
+
+    // Unchanged on disk -> localChanged must be false
+    const clean = buildPluginSourcesReport(bundles, { localFingerprints: baselines })
+    assert.equal(clean.items[0].localChanged, false)
+
+    // Modify file -> fingerprint changes -> localChanged becomes true
+    writeFileSync(join(dir, 'index.js'), 'export function apply() { return 42 }', 'utf8')
+    const fp2 = computeLocalDirFingerprint(dir)
+    assert.notEqual(fp2, fp1)
+
+    const dirty = buildPluginSourcesReport(bundles, { localFingerprints: baselines })
+    assert.equal(dirty.items[0].localChanged, true)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })

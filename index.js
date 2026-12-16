@@ -1,4 +1,4 @@
-import { buildPluginSourcesReport } from './sources.js'
+import { buildPluginSourcesReport, computeLocalDirFingerprint, detectInstallMethod, extractLocalPath } from './sources.js'
 
 export const name = 'plugin-sources'
 export const inject = ['pluginManager']
@@ -8,12 +8,12 @@ export const API_PATH = '/api/plugin-sources/v1/list'
 /**
  * Expose a read-only authenticated endpoint returning installed plugins grouped
  * by source (mine / local / public / official), including update eligibility
- * metadata (`updateMode`, `officialUpdateTarget`, `primaryEntryId`).
+ * metadata (`updateMode`, `officialUpdateTarget`, `localChanged`).
  *
- * Registers on `ctx.connection.fetch` (which handles both Desktop IPC and Web HTTP
- * under `/api`). Actual version checking and updates run directly through DSH's
- * official `ctx.remote.pluginManager` RPC methods on the client so permissions,
- * safety rollbacks, and HMR lifecycles stay 100% native.
+ * Baselines the disk fingerprint of each locally linked plugin when this plugin
+ * starts and refreshes those baselines whenever `plugin-manager/changed` fires
+ * (reload/enable/reinstall), so `localChanged` is `true` ONLY when a local
+ * plugin's files have actually changed on disk since it was loaded.
  *
  * @param {import('@deepseek-ai/cordis').Context} ctx
  * @param {{ ownOwners?: string[] }} [config]
@@ -23,12 +23,53 @@ export function apply(ctx, config = {}) {
     ? config.ownOwners.filter(v => typeof v === 'string' && v.trim().length > 0)
     : []
 
+  /** @type {Map<string, string>} */
+  const localFingerprints = new Map()
+  let baselineSeeded = false
+
+  async function refreshBaselines(bundlesArg) {
+    try {
+      const bundles = bundlesArg ?? await ctx.pluginManager.listBundles()
+      const profileDir = process.env.DSH_PROFILE_DIR ?? null
+      const next = new Map()
+      for (const bundle of bundles) {
+        if (!bundle || bundle.installed !== true) continue
+        const spec = typeof bundle.source === 'string' ? bundle.source : null
+        if (detectInstallMethod(spec) !== 'local') continue
+        const dir = extractLocalPath(spec, profileDir)
+        const fp = computeLocalDirFingerprint(dir)
+        if (fp !== null) next.set(bundle.name, fp)
+      }
+      localFingerprints.clear()
+      for (const [k, v] of next) localFingerprints.set(k, v)
+      baselineSeeded = true
+    } catch {
+      // ignore transient read errors during startup/recomposition
+    }
+  }
+
+  // Capture initial disk fingerprints at startup (matches what DSH just loaded).
+  void refreshBaselines()
+
+  // Update the baseline of a reloaded local bundle so its `localChanged` clears
+  // after reload, while keeping other untouched dirty plugins flagged.
+  ctx.on('plugin-manager/changed', () => {
+    void refreshBaselines()
+  })
+  ctx.on('hmr/reload', () => {
+    void refreshBaselines()
+  })
+
   async function serveList() {
     try {
       const bundles = await ctx.pluginManager.listBundles()
+      if (!baselineSeeded) {
+        await refreshBaselines(bundles)
+      }
       const report = buildPluginSourcesReport(bundles, {
         profileDir: process.env.DSH_PROFILE_DIR,
         ownOwners,
+        localFingerprints,
       })
       return new Response(JSON.stringify(report), {
         status: 200,

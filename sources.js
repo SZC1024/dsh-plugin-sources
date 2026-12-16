@@ -1,6 +1,52 @@
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
+
+const IGNORED_DIRS = new Set(['.git', 'node_modules', 'coverage', '.vscode', '.idea'])
+const RUNTIME_EXT_RE = /\.(?:[cm]?js|[cm]?ts|tsx|jsx|json|ya?ml|css|svg)$/i
+
+/**
+ * Compute a lightweight fingerprint (mtime + size) across a local plugin's
+ * runtime/manifest files so we can detect whether disk files actually changed
+ * since the plugin was last loaded/reloaded.
+ *
+ * @param {string | null | undefined} dir
+ * @param {number} [maxDepth=4]
+ * @returns {string | null}
+ */
+export function computeLocalDirFingerprint(dir, maxDepth = 4) {
+  if (typeof dir !== 'string' || !dir || !existsSync(dir)) return null
+  const entries = []
+
+  function walk(current, rel, depth) {
+    if (depth > maxDepth) return
+    let items
+    try {
+      items = readdirSync(current, { withFileTypes: true })
+    } catch {
+      return
+    }
+    for (const entry of items) {
+      if (IGNORED_DIRS.has(entry.name)) continue
+      const full = join(current, entry.name)
+      const relPath = rel ? `${rel}/${entry.name}` : entry.name
+      if (entry.isDirectory()) {
+        walk(full, relPath, depth + 1)
+      } else if (entry.isFile() && RUNTIME_EXT_RE.test(entry.name)) {
+        try {
+          const st = statSync(full)
+          entries.push(`${relPath}:${st.size}:${Math.trunc(st.mtimeMs)}`)
+        } catch {
+          // ignore transient/unreadable file
+        }
+      }
+    }
+  }
+
+  walk(dir, '', 0)
+  entries.sort()
+  return entries.join('|')
+}
 
 /**
  * Strip HTTP(S) basic-auth credentials (`user:pass@`) from a URL or spec string
@@ -363,7 +409,12 @@ export function resolveOfficialUpdateTarget(bundle) {
  * Build the complete classified plugin source report for a profile.
  *
  * @param {readonly any[]} bundles - Output from `pluginManager.listBundles()`
- * @param {{ profileDir?: string, ownOwners?: readonly string[] }} [options]
+ * @param {{
+ *   profileDir?: string,
+ *   ownOwners?: readonly string[],
+ *   localFingerprints?: ReadonlyMap<string, string>,
+ *   fingerprintFn?: (dir: string) => string | null,
+ * }} [options]
  */
 export function buildPluginSourcesReport(bundles, options = {}) {
   const profileDir = typeof options.profileDir === 'string' && options.profileDir ? options.profileDir : null
@@ -414,6 +465,18 @@ export function buildPluginSourcesReport(bundles, options = {}) {
       ? (bundle.rows.find(r => typeof r?.entryId === 'string')?.entryId ?? null)
       : null
 
+    let localChanged = false
+    if (localPath && options.localFingerprints) {
+      const baseline = options.localFingerprints.get(bundle.name)
+      if (baseline !== undefined) {
+        const compute = typeof options.fingerprintFn === 'function' ? options.fingerprintFn : computeLocalDirFingerprint
+        const current = compute(localPath)
+        if (current !== null && current !== baseline) {
+          localChanged = true
+        }
+      }
+    }
+
     return {
       name: bundle.name,
       version: bundle.version ?? null,
@@ -425,6 +488,7 @@ export function buildPluginSourcesReport(bundles, options = {}) {
       updateMode,
       officialUpdateTarget,
       primaryEntryId,
+      localChanged,
       errorCode: bundle.error?.code ?? null,
       meta: bundle.meta ?? null,
       description: bundle.description ?? null,

@@ -28,6 +28,7 @@ window.__ModuleLoader__.load({
         badgeOfficial: '官方按需',
         badgeBuiltIn: 'DSH 内置',
         badgeUpdateAvailable: '可更新 v{version}',
+        badgeLocalChanged: '本地已改动，待重载',
         badgeUpdateBlocked: '新版需升级 DSH',
         badgeChecking: '检查中…',
         badgeCheckFailed: '检查失败',
@@ -104,6 +105,7 @@ window.__ModuleLoader__.load({
         badgeOfficial: 'Official add-on',
         badgeBuiltIn: 'Built-in',
         badgeUpdateAvailable: 'Update v{version}',
+        badgeLocalChanged: 'Local changes pending reload',
         badgeUpdateBlocked: 'Needs newer DSH',
         badgeChecking: 'Checking…',
         badgeCheckFailed: 'Check failed',
@@ -782,7 +784,7 @@ body[data-ds-dark-theme] .dsh-ps-badge {
       return null;
     }
 
-    function createStore(ctx) {
+    function createStore() {
       let state = {
         status: 'idle',
         refreshing: false,
@@ -797,6 +799,7 @@ body[data-ds-dark-theme] .dsh-ps-badge {
         lastCheckedNone: false,
       };
       const listeners = new Set();
+      let pmRemote = null;
       let inflightLoad = null;
       let inflightCheckAll = null;
       const inflightSingleChecks = new Map();
@@ -817,9 +820,14 @@ body[data-ds-dark-theme] .dsh-ps-badge {
       }
 
       function getPmRemote() {
-        const remote = ctx.get('remote');
-        if (remote && remote.pluginManager) return remote.pluginManager;
-        return ctx.get('remote.pluginManager') || null;
+        return pmRemote;
+      }
+
+      function setPmRemote(pm) {
+        pmRemote = pm || null;
+        if (pmRemote && state.report) {
+          void checkUnchecked(state.report);
+        }
       }
 
       function isAnyMutationRunning() {
@@ -1346,9 +1354,7 @@ body[data-ds-dark-theme] .dsh-ps-badge {
             void checkUnchecked(state.report);
           }
         },
-        onRemoteReady() {
-          if (state.report) void checkUnchecked(state.report);
-        },
+        setPmRemote,
         refreshAndCheck() { void checkAllAndRefresh(); },
         retryLoad() {
           void load(true).then((report) => {
@@ -1492,12 +1498,16 @@ body[data-ds-dark-theme] .dsh-ps-badge {
         ctx.effect(() => ctx.locale.register(NS, DICT), 'plugin-sources: locale');
         ctx.effect(mountStyle, 'plugin-sources: styles');
 
-        const store = createStore(ctx);
+        const store = createStore();
         ctx.effect(() => () => store.dispose(), 'plugin-sources: store');
         const t = ctx.locale.bind(NS);
 
         ctx.effect(() => ctx.on('connection/reset', () => store.invalidate()), 'plugin-sources: connection reset');
         ctx.inject(['remote', 'remote.pluginManager'], (scope) => {
+          // Cordis 4 strict injection: read `scope.remote.pluginManager` from the injected child scope
+          // rather than reading dotted remote keys from the outer uninjected context.
+          store.setPmRemote(scope.remote.pluginManager);
+          scope.effect(() => () => store.setPmRemote(null), 'plugin-sources: plugin-manager handle');
           scope.effect(() => {
             const offChanged = scope.remote.$on('plugin-manager/changed', () => store.invalidate());
             const offUpdate = scope.remote.$on('plugin-manager/update-state', (progress) => store.onUpdateProgress(progress));
@@ -1506,7 +1516,6 @@ body[data-ds-dark-theme] .dsh-ps-badge {
               if (typeof offUpdate === 'function') offUpdate();
             };
           }, 'plugin-sources: plugin-manager events');
-          store.onRemoteReady();
         });
 
         function useSourcesState(shouldFetch = true, autoCheck = false, canList = false) {
@@ -1571,7 +1580,9 @@ body[data-ds-dark-theme] .dsh-ps-badge {
           const updatableCount = useMemo(() => {
             let n = 0;
             for (const item of items) {
-              if (availableUpdateFor(item, checks[item.name])) n += 1;
+              if (availableUpdateFor(item, checks[item.name]) || (item.installMethod === 'local' && item.localChanged && item.enabled)) {
+                n += 1;
+              }
             }
             return n;
           }, [items, checks]);
@@ -1602,13 +1613,15 @@ body[data-ds-dark-theme] .dsh-ps-badge {
                 const groupItems = items
                   .filter((item) => {
                     if (item.category !== g.id) return false;
-                    if (filter === 'updates') return Boolean(availableUpdateFor(item, checks[item.name]));
+                    if (filter === 'updates') {
+                      return Boolean(availableUpdateFor(item, checks[item.name]) || (item.installMethod === 'local' && item.localChanged && item.enabled));
+                    }
                     return true;
                   })
-                  // Surface updatable cards first inside each group so updates stand out immediately
+                  // Surface updatable / locally-modified cards first inside each group
                   .sort((a, b) => {
-                    const aUp = availableUpdateFor(a, checks[a.name]) ? 0 : 1;
-                    const bUp = availableUpdateFor(b, checks[b.name]) ? 0 : 1;
+                    const aUp = (availableUpdateFor(a, checks[a.name]) || (a.installMethod === 'local' && a.localChanged && a.enabled)) ? 0 : 1;
+                    const bUp = (availableUpdateFor(b, checks[b.name]) || (b.installMethod === 'local' && b.localChanged && b.enabled)) ? 0 : 1;
                     return aUp - bUp;
                   });
                 return { ...g, label: t(g.labelKey), items: groupItems };
@@ -1756,6 +1769,8 @@ body[data-ds-dark-theme] .dsh-ps-badge {
                       if (avail) {
                         updateBadge = h('span', { className: 'dsh-ps-badge', 'data-tone': 'update' },
                           t('badgeUpdateAvailable', { version: cleanVersion(avail.version) }));
+                      } else if (item.localChanged && item.enabled) {
+                        updateBadge = h('span', { className: 'dsh-ps-badge', 'data-tone': 'warn' }, t('badgeLocalChanged'));
                       } else if (checkEntry && checkEntry.phase === 'checking') {
                         updateBadge = h('span', { className: 'dsh-ps-badge', 'data-tone': 'official' }, t('badgeChecking'));
                       } else if (checkEntry && checkEntry.phase === 'done' && checkEntry.summary) {
@@ -1842,12 +1857,13 @@ body[data-ds-dark-theme] .dsh-ps-badge {
                             }, t('openDetailsBtn'))
                           );
                         }
-                      } else if (item.installMethod === 'local' && item.enabled && !item.readOnlyReason && !isSelf && canSetBundle) {
+                      } else if (item.installMethod === 'local' && item.localChanged && item.enabled && !item.readOnlyReason && !isSelf && canSetBundle) {
                         primaryButtons.push(
                           h('button', {
                             key: 'reload',
                             type: 'button',
                             className: 'dsh-ps-btn',
+                            'data-variant': 'primary',
                             disabled: anyActionRunning,
                             'aria-busy': isActionRunning,
                             'aria-label': t('reloadLocalAria', { name: title }),
@@ -1897,7 +1913,7 @@ body[data-ds-dark-theme] .dsh-ps-badge {
                         key: item.name,
                         className: 'dsh-ps-card',
                         'data-cat': item.category,
-                        'data-has-update': avail ? 'true' : 'false',
+                        'data-has-update': (avail || (item.installMethod === 'local' && item.localChanged && item.enabled)) ? 'true' : 'false',
                       },
                         h(PluginGlyph, { src: iconSrc }),
                         h('div', { className: 'dsh-ps-card-body' },
