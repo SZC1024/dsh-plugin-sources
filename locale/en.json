@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Plugin sources",
-    "description": "Adds a Sources tab on the Plugins page and source badges on plugin detail pages, grouping installed plugins into Mine (own GitHub repos), Local only, Public community, and Official bundles. Automatically checks for updates, filters updatable plugins, provides one-click in-place updates for registry/official bundles, and shows a Reload button for local linked plugins only when their files changed on disk. Configure ownOwners in cordis.patch.yml to customize which GitHub owners count as yours."
+    "description": "Adds a Sources tab on the Plugins page and source badges on plugin detail pages, grouping installed plugins into My repos, Local only, Public community, and Official bundles. Automatically checks npm, public GitHub repositories, and official add-ons for updates with one-click in-place upgrades, shows Reload for local linked plugins only when disk files changed, and lets you configure your GitHub owner handle(s) directly in the tab."
   }
 }

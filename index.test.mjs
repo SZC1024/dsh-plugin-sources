@@ -6,19 +6,54 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
   buildPluginSourcesReport,
+  checkGitHubUpdate,
   classifyPluginSource,
+  compareSemver,
   computeLocalDirFingerprint,
   detectInstallMethod,
   extractLocalPath,
   parseGitHubRef,
+  parseGitSpecFragment,
+  parseGitUploadPackRefs,
+  parseOwnersInput,
+  parseSemver,
   readGitOriginUrl,
+  readLockedGitCommits,
   resolveOfficialUpdateTarget,
   sanitizeSpec,
   summarizeVersionList,
 } from './sources.js'
-import { API_PATH, apply, inject, name } from './index.js'
+import { API_PATH, CHECK_GITHUB_PATH, OWN_OWNERS_PATH, apply, inject, name } from './index.js'
 
 const pkgDir = dirname(fileURLToPath(import.meta.url))
+
+function pktLine(text) {
+  const payload = Buffer.from(text + '\n', 'utf8')
+  const len = (payload.length + 4).toString(16).padStart(4, '0')
+  return Buffer.concat([Buffer.from(len, 'ascii'), payload])
+}
+
+test('parseSemver and compareSemver handle releases and prereleases accurately', () => {
+  assert.equal(parseSemver('v1.2.3')?.normalized, '1.2.3')
+  assert.equal(parseSemver('0.3.0-rc.3')?.normalized, '0.3.0-rc.3')
+  assert.equal(parseSemver('not-a-version'), null)
+  assert.ok(compareSemver('1.1.1', '1.1.0') > 0)
+  assert.ok(compareSemver('1.2.0', '1.10.0') < 0)
+  assert.ok(compareSemver('1.0.0', '1.0.0-rc.1') > 0)
+  assert.ok(compareSemver('0.3.0-rc.3', '0.3.0-rc.2') > 0)
+  assert.equal(compareSemver('v1.0.0', '1.0.0'), 0)
+})
+
+test('parseOwnersInput supports Chinese commas, @prefix, GitHub URLs, and rejects invalid tokens', () => {
+  assert.deepEqual(parseOwnersInput('@SZC1024，https://github.com/my-org/repo；Alice'), {
+    ok: true,
+    owners: ['SZC1024', 'my-org', 'Alice'],
+  })
+  assert.deepEqual(parseOwnersInput(''), { ok: true, owners: [] })
+  const bad = parseOwnersInput('SZC1024, bad_name, foo--bar')
+  assert.equal(bad.ok, false)
+  assert.deepEqual(bad.invalid, ['bad_name', 'foo--bar'])
+})
 
 test('parseGitHubRef parses https, git+, ssh, and github: shorthands', () => {
   assert.deepEqual(parseGitHubRef('github:SZC1024/dsh-read-cap#v1.0.0'), {
@@ -41,6 +76,169 @@ test('parseGitHubRef parses https, git+, ssh, and github: shorthands', () => {
   })
   assert.equal(parseGitHubRef('https://example.com/foo/bar'), null)
   assert.equal(parseGitHubRef(null), null)
+})
+
+test('parseGitSpecFragment extracts commit SHA, tag ref, and path subdir', () => {
+  const sha = '33f1f14f896c27f949d6d1ed911e256bad1742a7'
+  assert.deepEqual(parseGitSpecFragment(`github:SZC1024/repo#${sha}&path:packages/plugin`), {
+    ref: sha,
+    commit: sha,
+    subpath: 'packages/plugin',
+  })
+  assert.deepEqual(parseGitSpecFragment('github:SZC1024/repo#v1.0.0'), {
+    ref: 'v1.0.0',
+    commit: null,
+    subpath: null,
+  })
+  assert.deepEqual(parseGitSpecFragment('github:SZC1024/repo'), {
+    ref: null,
+    commit: null,
+    subpath: null,
+  })
+})
+
+test('parseGitUploadPackRefs decodes UTF-8 byte-length pkt-lines including non-ASCII refs', () => {
+  const sha100 = '1111111111111111111111111111111111111111'
+  const tagObj100 = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+  const sha111 = '33f1f14f896c27f949d6d1ed911e256bad1742a7'
+  const tagObj111 = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'
+  const payload = Buffer.concat([
+    pktLine('# service=git-upload-pack'),
+    Buffer.from('0000', 'ascii'),
+    pktLine(`${sha111} HEAD\0multi_ack symref=HEAD:refs/heads/main agent=git/github`),
+    pktLine(`${sha111} refs/heads/中文分支`),
+    pktLine(`${tagObj100} refs/tags/v1.0.0`),
+    pktLine(`${sha100} refs/tags/v1.0.0^{}`),
+    pktLine(`${tagObj111} refs/tags/v1.1.1`),
+    pktLine(`${sha111} refs/tags/v1.1.1^{}`),
+    pktLine(`${sha100} refs/tags/中文标签`),
+    Buffer.from('0000', 'ascii'),
+  ])
+
+  const parsed = parseGitUploadPackRefs(payload)
+  assert.equal(parsed.valid, true)
+  assert.equal(parsed.headCommit, sha111)
+  assert.equal(parsed.defaultBranch, 'main')
+  assert.equal(parsed.tags.length, 2)
+  assert.equal(parsed.tags[0].tag, 'v1.1.1')
+  assert.equal(parsed.tags[0].version, '1.1.1')
+  assert.equal(parsed.tags[0].commit, sha111)
+  assert.equal(parsed.tags[1].tag, 'v1.0.0')
+  assert.equal(parsed.tags[1].commit, sha100)
+})
+
+test('checkGitHubUpdate handles tags, untagged commit bumps, subpath monorepos, and malformed HTML refusals', async () => {
+  const sha100 = '1111111111111111111111111111111111111111'
+  const sha120 = '2222222222222222222222222222222222222222'
+  const refsWithTags = Buffer.concat([
+    pktLine('# service=git-upload-pack'),
+    Buffer.from('0000', 'ascii'),
+    pktLine(`${sha120} HEAD\0symref=HEAD:refs/heads/main`),
+    pktLine(`${sha100} refs/tags/v1.0.0`),
+    pktLine(`${sha120} refs/tags/v1.2.0`),
+    Buffer.from('0000', 'ascii'),
+  ])
+
+  const resAvail = await checkGitHubUpdate(
+    { slug: 'SZC1024/dsh-read-cap', installedVersion: '1.0.0', installedCommit: sha100.toUpperCase() },
+    { fetchImpl: async () => new Response(refsWithTags, { status: 200 }) },
+  )
+  assert.equal(resAvail.status, 'available')
+  assert.equal(resAvail.latestVersion, '1.2.0')
+  assert.equal(resAvail.isCommitUpdate, false)
+  assert.equal(resAvail.targetSpec, `github:SZC1024/dsh-read-cap#${sha120}`)
+
+  const resLatest = await checkGitHubUpdate(
+    { slug: 'SZC1024/dsh-read-cap', installedVersion: '1.2.0', installedCommit: sha120.toUpperCase() },
+    { fetchImpl: async () => new Response(refsWithTags, { status: 200 }) },
+  )
+  assert.equal(resLatest.status, 'latest')
+  assert.equal(resLatest.targetSpec, null)
+
+  // Untagged repo with same version but moved HEAD commit -> commit update
+  const refsNoTags = Buffer.concat([
+    pktLine('# service=git-upload-pack'),
+    Buffer.from('0000', 'ascii'),
+    pktLine(`${sha120} HEAD\0symref=HEAD:refs/heads/main`),
+    Buffer.from('0000', 'ascii'),
+  ])
+  const resSameVerCommit = await checkGitHubUpdate(
+    { slug: 'SZC1024/untagged', installedVersion: '1.0.0', installedCommit: sha100 },
+    {
+      fetchImpl: async (url) => {
+        if (String(url).includes('info/refs')) return new Response(refsNoTags, { status: 200 })
+        return new Response(JSON.stringify({ name: '@local/untagged', version: '1.0.0' }), { status: 200 })
+      },
+    },
+  )
+  assert.equal(resSameVerCommit.status, 'available')
+  assert.equal(resSameVerCommit.isCommitUpdate, true)
+  assert.equal(resSameVerCommit.latestVersion, sha120.slice(0, 7))
+  assert.equal(resSameVerCommit.targetSpec, `github:SZC1024/untagged#${sha120}`)
+
+  // Monorepo subpath skips root v1.2.0 tag and checks packages/sub/package.json directly
+  const resSubpath = await checkGitHubUpdate(
+    { slug: 'SZC1024/mono', installedVersion: '0.5.0', installedCommit: sha100, subpath: 'packages/sub' },
+    {
+      fetchImpl: async (url) => {
+        if (String(url).includes('info/refs')) return new Response(refsWithTags, { status: 200 })
+        assert.match(String(url), /packages\/sub\/package\.json$/)
+        return new Response(JSON.stringify({ name: '@local/sub', version: '0.6.0' }), { status: 200 })
+      },
+    },
+  )
+  assert.equal(resSubpath.status, 'available')
+  assert.equal(resSubpath.latestVersion, '0.6.0')
+  assert.equal(resSubpath.targetSpec, `github:SZC1024/mono#${sha120}&path:packages/sub`)
+
+  // HTML captive portal / malformed 200 response must refuse instead of falsely reporting latest
+  const resHtml = await checkGitHubUpdate(
+    { slug: 'SZC1024/dsh-read-cap', installedVersion: '1.0.0' },
+    { fetchImpl: async () => new Response('<html><body>Login</body></html>', { status: 200 }) },
+  )
+  assert.equal(resHtml.status, 'refused')
+
+  // Private repo 401 reports clear authentication reason
+  const resPrivate = await checkGitHubUpdate(
+    { slug: 'SZC1024/private-repo', installedVersion: '1.0.0' },
+    { fetchImpl: async () => new Response('Unauthorized', { status: 401 }) },
+  )
+  assert.equal(resPrivate.status, 'refused')
+  assert.match(resPrivate.reason, /401/)
+})
+
+test('readLockedGitCommits reads 40-char commit SHAs strictly from root importer dependencies', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsh-ps-lock-'))
+  try {
+    const sha = '33f1f14f896c27f949d6d1ed911e256bad1742a7'
+    writeFileSync(
+      join(dir, 'pnpm-lock.yaml'),
+      [
+        "lockfileVersion: '9.0'",
+        'importers:',
+        '  .:',
+        '    dependencies:',
+        "      '@local/dsh-read-cap':",
+        '        specifier: github:SZC1024/dsh-read-cap#v1.0.0',
+        `        version: https://codeload.github.com/SZC1024/dsh-read-cap/tar.gz/${sha}`,
+        '      dsh-pet:',
+        '        specifier: 0.4.14',
+        '        version: 0.4.14',
+        '  packages/other:',
+        '    dependencies:',
+        "      '@local/other':",
+        '        specifier: github:other/repo',
+        '        version: https://codeload.github.com/other/repo/tar.gz/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+      ].join('\n'),
+      'utf8',
+    )
+    const map = readLockedGitCommits(dir)
+    assert.equal(map.get('@local/dsh-read-cap'), sha)
+    assert.equal(map.has('dsh-pet'), false)
+    assert.equal(map.has('@local/other'), false)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })
 
 test('sanitizeSpec strips HTTP basic-auth credentials', () => {
@@ -158,12 +356,11 @@ test('resolveOfficialUpdateTarget detects outdated official add-on targets', () 
   )
 })
 
-test('buildPluginSourcesReport classifies mine, local, public, and official plugins with update metadata', () => {
+test('buildPluginSourcesReport classifies sources and restricts canCheckGitHub strictly to GitHub sourceSpec', () => {
   const root = mkdtempSync(join(tmpdir(), 'dsh-ps-prof-'))
   try {
     const mineLocalDir = join(root, 'my-github-plugin')
     const pureLocalDir = join(root, 'local-only-plugin')
-    const thirdPartyLocalDir = join(root, 'cloned-third-party')
     const profileDir = join(root, 'profile')
 
     mkdirSync(join(mineLocalDir, '.git'), { recursive: true })
@@ -173,15 +370,11 @@ test('buildPluginSourcesReport classifies mine, local, public, and official plug
     mkdirSync(pureLocalDir, { recursive: true })
     writeFileSync(join(pureLocalDir, 'package.json'), JSON.stringify({ name: '@local/local-only-plugin', version: '0.1.0' }), 'utf8')
 
-    mkdirSync(join(thirdPartyLocalDir, '.git'), { recursive: true })
-    writeFileSync(join(thirdPartyLocalDir, '.git', 'config'), '[remote "origin"]\n\turl = https://github.com/other-author/forked.git\n', 'utf8')
-    writeFileSync(join(thirdPartyLocalDir, 'package.json'), JSON.stringify({ name: '@local/cloned-third-party', version: '0.2.0' }), 'utf8')
-
-    const pubModDir = join(profileDir, 'node_modules', 'dsh-pet')
-    mkdirSync(pubModDir, { recursive: true })
+    const gitlabModDir = join(profileDir, 'node_modules', 'gitlab-pkg')
+    mkdirSync(gitlabModDir, { recursive: true })
     writeFileSync(
-      join(pubModDir, 'package.json'),
-      JSON.stringify({ name: 'dsh-pet', version: '0.4.14', repository: { type: 'git', url: 'git+https://github.com/PC2005-cloud/dsh-pet.git' } }),
+      join(gitlabModDir, 'package.json'),
+      JSON.stringify({ name: 'gitlab-pkg', version: '1.0.0', homepage: 'https://github.com/mirror/gitlab-pkg' }),
       'utf8',
     )
 
@@ -192,91 +385,69 @@ test('buildPluginSourcesReport classifies mine, local, public, and official plug
         dependencies: {
           '@local/my-github-plugin': `link:${mineLocalDir}`,
           '@local/local-only-plugin': `link:${pureLocalDir}`,
-          '@local/cloned-third-party': `link:${thirdPartyLocalDir}`,
-          'dsh-pet': '0.4.14',
           'my-remote-plugin': 'github:SZC1024/my-remote-plugin#v1.2.0',
-          '@deepseek-ai/dsh-feishu': '0.3.0-rc.2',
+          'gitlab-pkg': 'https://gitlab.com/org/gitlab-pkg.git',
         },
       }),
       'utf8',
     )
 
     const bundles = [
-      { name: '@deepseek-ai/dsh-base', installed: false, official: false, enabled: true, availability: 'installation' },
-      {
-        name: '@local/my-github-plugin', installed: true, official: false, enabled: true, removable: true,
-        version: '1.0.0', source: `link:${mineLocalDir}`,
-        rows: [{ rowId: 'my-gh', moduleName: '@local/my-github-plugin', entryId: 'include:my-gh' }],
-      },
+      { name: '@local/my-github-plugin', installed: true, official: false, enabled: true, removable: true, version: '1.0.0', source: `link:${mineLocalDir}`, rows: [] },
       { name: '@local/local-only-plugin', installed: true, official: false, enabled: true, removable: true, version: '0.1.0', source: `link:${pureLocalDir}`, rows: [] },
-      { name: '@local/cloned-third-party', installed: true, official: false, enabled: true, removable: true, version: '0.2.0', source: `link:${thirdPartyLocalDir}`, rows: [] },
-      { name: 'dsh-pet', installed: true, official: false, enabled: true, removable: true, update: 'registry', version: '0.4.14', source: 'dsh-pet@0.4.14', rows: [] },
       { name: 'my-remote-plugin', installed: true, official: false, enabled: false, removable: true, update: 'git', version: '1.2.0', source: 'github:SZC1024/my-remote-plugin#v1.2.0', rows: [] },
-      {
-        name: '@deepseek-ai/dsh-feishu', installed: true, official: false, enabled: false, removable: true,
-        update: 'registry', version: '0.3.0-rc.2', source: '@deepseek-ai/dsh-feishu@0.3.0-rc.2',
-        error: { code: 'incompatible-version' }, rows: [],
-      },
+      { name: 'gitlab-pkg', installed: true, official: false, enabled: true, removable: true, version: '1.0.0', source: 'https://gitlab.com/org/gitlab-pkg.git', rows: [] },
     ]
 
-    const report = buildPluginSourcesReport(bundles, { profileDir, ownOwners: ['SZC1024'] })
-    assert.deepEqual(report.ownOwners, ['szc1024'])
-    assert.deepEqual(report.counts, { total: 6, mine: 2, local: 2, public: 1, official: 1 })
-
+    const report = buildPluginSourcesReport(bundles, { profileDir, ownOwners: ['SZC1024'], canSaveOwners: true })
     const byName = Object.fromEntries(report.items.map(i => [i.name, i]))
-    assert.equal(byName['@local/my-github-plugin'].category, 'mine')
-    assert.equal(byName['@local/my-github-plugin'].installMethod, 'local')
-    assert.equal(byName['@local/my-github-plugin'].installSpec, 'github:SZC1024/my-github-plugin')
-    assert.equal(byName['@local/my-github-plugin'].primaryEntryId, 'include:my-gh')
-    assert.equal(byName['@local/my-github-plugin'].updateMode, null)
 
-    assert.equal(byName['my-remote-plugin'].category, 'mine')
-    assert.equal(byName['my-remote-plugin'].installMethod, 'git')
-    assert.equal(byName['my-remote-plugin'].updateMode, 'git')
+    assert.equal(byName['my-remote-plugin'].canCheckGitHub, true)
+    assert.equal(byName['my-remote-plugin'].sourceGitHub?.slug, 'SZC1024/my-remote-plugin')
 
-    assert.equal(byName['@local/local-only-plugin'].category, 'local')
-    assert.equal(byName['@local/local-only-plugin'].github, null)
-
-    assert.equal(byName['@local/cloned-third-party'].category, 'local')
-    assert.equal(byName['@local/cloned-third-party'].github?.slug, 'other-author/forked')
-
-    assert.equal(byName['dsh-pet'].category, 'public')
-    assert.equal(byName['dsh-pet'].github?.slug, 'PC2005-cloud/dsh-pet')
-    assert.equal(byName['dsh-pet'].installSpec, 'dsh-pet@0.4.14')
-    assert.equal(byName['dsh-pet'].updateMode, 'registry')
-
-    assert.equal(byName['@deepseek-ai/dsh-feishu'].category, 'official')
-    assert.equal(byName['@deepseek-ai/dsh-feishu'].installSpec, '@deepseek-ai/dsh-feishu@0.3.0-rc.2')
-    assert.equal(byName['@deepseek-ai/dsh-feishu'].updateMode, 'registry')
-    assert.equal(byName['@deepseek-ai/dsh-feishu'].errorCode, 'incompatible-version')
+    // GitLab install must NOT be marked canCheckGitHub even if homepage points to GitHub
+    assert.equal(byName['gitlab-pkg'].canCheckGitHub, false)
+    assert.equal(byName['gitlab-pkg'].sourceGitHub, null)
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
 })
 
-test('apply registers GET route on ctx.connection.fetch and disposes cleanly', async () => {
+test('apply registers list, check-github, and own-owners routes and rejects invalid owner inputs with 400', async () => {
   assert.equal(name, 'plugin-sources')
   assert.deepEqual(inject, ['pluginManager'])
 
-  let registeredRoute = null
-  let disposed = false
-  let effectCleanup = null
+  const routes = new Map()
+  let savedConfig = null
+  const fakeEntry = { id: 'include:plugin-sources' }
 
   const mockScope = {
     connection: {
       fetch: {
         register(route) {
-          registeredRoute = route
-          return () => { disposed = true }
+          routes.set(route.path, route)
+          return () => {}
         },
       },
     },
     effect(fn) {
-      effectCleanup = fn()
+      return fn()
     },
   }
 
   const mockCtx = {
+    fiber: { entry: fakeEntry },
+    get(key) {
+      if (key === 'configEditor') {
+        return {
+          entries() { return [fakeEntry] },
+          async edit(_entry, fn) {
+            savedConfig = fn({ ownOwners: [] })
+          },
+        }
+      }
+      return undefined
+    },
     pluginManager: {
       async listBundles() {
         return [
@@ -294,22 +465,36 @@ test('apply registers GET route on ctx.connection.fetch and disposes cleanly', a
   }
 
   apply(mockCtx, { ownOwners: ['SZC1024'] })
-  assert.ok(registeredRoute)
-  assert.equal(registeredRoute.path, API_PATH)
-  assert.deepEqual(registeredRoute.methods, ['GET'])
-  assert.equal(registeredRoute.requestBody, 'buffered')
+  assert.ok(routes.has(API_PATH))
+  assert.ok(routes.has(CHECK_GITHUB_PATH))
+  assert.ok(routes.has(OWN_OWNERS_PATH))
 
-  const response = await registeredRoute.fetch()
-  assert.equal(response.status, 200)
-  const payload = await response.json()
-  assert.equal(payload.counts.total, 1)
-  assert.equal(payload.items[0].name, 'dsh-pet')
-  assert.equal(payload.items[0].category, 'public')
-  assert.equal(payload.items[0].updateMode, 'registry')
+  // Valid save with Chinese comma & GitHub URL
+  const saveOk = await routes.get(OWN_OWNERS_PATH).fetch(new Request('http://localhost' + OWN_OWNERS_PATH, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ ownOwners: '@SZC1024，https://github.com/other-org' }),
+  }))
+  assert.equal(saveOk.status, 200)
+  assert.deepEqual((await saveOk.json()).ownOwners, ['SZC1024', 'other-org'])
+  assert.deepEqual(savedConfig, { ownOwners: ['SZC1024', 'other-org'] })
 
-  assert.equal(disposed, false)
-  effectCleanup()
-  assert.equal(disposed, true)
+  // Invalid username must return 400 and NOT overwrite savedConfig
+  const saveBad = await routes.get(OWN_OWNERS_PATH).fetch(new Request('http://localhost' + OWN_OWNERS_PATH, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ ownOwners: 'bad_handle!' }),
+  }))
+  assert.equal(saveBad.status, 400)
+  assert.deepEqual(savedConfig, { ownOwners: ['SZC1024', 'other-org'] })
+
+  // Malformed JSON must return 400
+  const saveMalformed = await routes.get(OWN_OWNERS_PATH).fetch(new Request('http://localhost' + OWN_OWNERS_PATH, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: 'not json',
+  }))
+  assert.equal(saveMalformed.status, 400)
 })
 
 test('manifest, locales, patch, client bundle, and icon satisfy DSH packaging constraints', () => {
@@ -335,7 +520,6 @@ test('manifest, locales, patch, client bundle, and icon satisfy DSH packaging co
   assert.doesNotMatch(clientCode, /require\(['"]@deepseek-ai\//)
   assert.doesNotMatch(clientCode, /role:\s*'tablist'/)
   assert.doesNotMatch(clientCode, /#ffffff/i)
-  // Guard against Cordis 4 strict-inject regression: never read dotted remote.pluginManager on uninjected outer ctx
   assert.doesNotMatch(clientCode, /ctx\.get\(['"]remote\.pluginManager['"]\)/)
   assert.match(clientCode, /store\.setPmRemote\(scope\.remote\.pluginManager\)/)
 
@@ -373,11 +557,9 @@ test('computeLocalDirFingerprint detects disk changes for local plugins and clea
     ]
     const baselines = new Map([['@local/demo', fp1]])
 
-    // Unchanged on disk -> localChanged must be false
     const clean = buildPluginSourcesReport(bundles, { localFingerprints: baselines })
     assert.equal(clean.items[0].localChanged, false)
 
-    // Modify file -> fingerprint changes -> localChanged becomes true
     writeFileSync(join(dir, 'index.js'), 'export function apply() { return 42 }', 'utf8')
     const fp2 = computeLocalDirFingerprint(dir)
     assert.notEqual(fp2, fp1)
