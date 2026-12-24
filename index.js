@@ -7,6 +7,7 @@ import {
   discoverGitHubOwnerPlugins,
   extractLocalPath,
   parseOwnersInput,
+  pullLocalGitRepo,
 } from './sources.js'
 
 export const name = 'plugin-sources'
@@ -16,6 +17,7 @@ export const API_PATH = '/api/plugin-sources/v1/list'
 export const CHECK_GITHUB_PATH = '/api/plugin-sources/v1/check-github'
 export const OWN_OWNERS_PATH = '/api/plugin-sources/v1/own-owners'
 export const DISCOVER_GITHUB_PATH = '/api/plugin-sources/v1/discover'
+export const PULL_LOCAL_PATH = '/api/plugin-sources/v1/pull-local'
 
 const DISCOVERY_CACHE_TTL_MS = 5 * 60 * 1000
 
@@ -34,6 +36,12 @@ let persistedBaselineSeeded = false
 const persistedDiscoveryCache = new Map()
 /** @type {Map<string, Promise<any>>} */
 const inflightDiscovery = new Map()
+/**
+ * Per-path serialization for local git pulls so concurrent requests from multiple
+ * browser tabs never collide on `.git/index.lock`.
+ * @type {Map<string, Promise<any>>}
+ */
+const inflightLocalPulls = new Map()
 
 /** Clear cached GitHub discovery snapshots (primarily for testing). */
 export function clearDiscoveryCache() {
@@ -57,12 +65,15 @@ function jsonResponse(payload, status = 200) {
  *   - GET  /api/plugin-sources/v1/check-github  — check a GitHub-installed bundle's remote tags/HEAD
  *   - GET  /api/plugin-sources/v1/discover      — discover DSH bundles across configured GitHub owners
  *   - POST /api/plugin-sources/v1/own-owners    — persist `ownOwners` via `ctx.configEditor`
+ *   - POST /api/plugin-sources/v1/pull-local    — fast-forward a locally linked GitHub repo checkout
  *
  * @param {import('@deepseek-ai/cordis').Context} ctx
  * @param {{ ownOwners?: string[] }} [config]
  */
 export function apply(ctx, config = {}) {
   const discoverFn = typeof config?._discoverImpl === 'function' ? config._discoverImpl : discoverGitHubOwnerPlugins
+  const checkGitHubFn = typeof config?._checkGitHubImpl === 'function' ? config._checkGitHubImpl : checkGitHubUpdate
+  const pullLocalFn = typeof config?._pullLocalImpl === 'function' ? config._pullLocalImpl : pullLocalGitRepo
   const initialParsed = parseOwnersInput(Array.isArray(config?.ownOwners) ? config.ownOwners : [])
   const ownOwners = initialParsed.ok ? initialParsed.owners : []
 
@@ -155,16 +166,17 @@ export function apply(ctx, config = {}) {
           latestCommit: null,
           targetSpec: null,
           isCommitUpdate: false,
-          reason: 'Not a GitHub-installed plugin',
+          reason: 'Not a GitHub-backed plugin',
         }, 200)
       }
 
-      const result = await checkGitHubUpdate({
+      const result = await checkGitHubFn({
         slug: item.sourceGitHub.slug,
         installedVersion: item.version,
         installedCommit: item.gitCommit,
         sourceSpec: item.sourceSpec,
         subpath: item.gitSubpath,
+        localPath: item.localPath,
       })
       return jsonResponse(result, 200)
     } catch (error) {
@@ -274,6 +286,67 @@ export function apply(ctx, config = {}) {
     }
   }
 
+  async function servePullLocal(request) {
+    try {
+      const body = await request.json().catch(() => null)
+      const pkgName = typeof body?.name === 'string' ? body.name.trim() : ''
+      if (!pkgName) {
+        return jsonResponse({ ok: false, code: 'invalid-request', reason: 'Missing plugin name' }, 400)
+      }
+
+      const bundles = await ctx.pluginManager.listBundles({ names: [pkgName] })
+      const report = buildPluginSourcesReport(bundles, {
+        profileDir: process.env.DSH_PROFILE_DIR,
+        ownOwners,
+        localFingerprints: persistedLocalBaselines,
+      })
+      const item = report.items.find(it => it.name === pkgName)
+      if (!item || item.installMethod !== 'local' || !item.localPath || !item.canCheckGitHub) {
+        return jsonResponse({
+          ok: false,
+          code: 'not-local-git',
+          branch: null,
+          beforeCommit: null,
+          afterCommit: null,
+          reason: 'Plugin is not a locally linked GitHub repository',
+        }, 400)
+      }
+      if (item.readOnlyReason) {
+        return jsonResponse({
+          ok: false,
+          code: 'read-only',
+          branch: null,
+          beforeCommit: null,
+          afterCommit: null,
+          reason: 'Read-only bundle cannot be pulled from here',
+        }, 403)
+      }
+
+      const pullKey = item.localPath.toLowerCase()
+      let task = inflightLocalPulls.get(pullKey)
+      if (!task) {
+        task = Promise.resolve(pullLocalFn(item.localPath)).finally(() => {
+          if (inflightLocalPulls.get(pullKey) === task) {
+            inflightLocalPulls.delete(pullKey)
+          }
+        })
+        inflightLocalPulls.set(pullKey, task)
+      }
+      const result = await task
+      return jsonResponse(result, 200)
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      return jsonResponse({
+        ok: false,
+        code: 'git-failed',
+        branch: null,
+        beforeCommit: null,
+        afterCommit: null,
+        reason: message,
+      }, 500)
+    }
+  }
+
   ctx.inject(['connection'], (scope) => {
     scope.effect(() => scope.connection.fetch.register({
       path: API_PATH,
@@ -302,5 +375,12 @@ export function apply(ctx, config = {}) {
       requestBody: 'buffered',
       fetch: serveSaveOwnOwners,
     }), `plugin-sources: ${OWN_OWNERS_PATH}`)
+
+    scope.effect(() => scope.connection.fetch.register({
+      path: PULL_LOCAL_PATH,
+      methods: ['POST'],
+      requestBody: 'buffered',
+      fetch: servePullLocal,
+    }), `plugin-sources: ${PULL_LOCAL_PATH}`)
   })
 }

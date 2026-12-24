@@ -24,7 +24,9 @@ import {
   parseOwnersInput,
   parseSemver,
   probeGitHubRepoBundle,
+  pullLocalGitRepo,
   readGitOriginUrl,
+  readLocalGitInfo,
   readLockedGitCommits,
   resolveOfficialUpdateTarget,
   sanitizeSpec,
@@ -35,6 +37,7 @@ import {
   CHECK_GITHUB_PATH,
   DISCOVER_GITHUB_PATH,
   OWN_OWNERS_PATH,
+  PULL_LOCAL_PATH,
   apply,
   clearDiscoveryCache,
   inject,
@@ -192,6 +195,20 @@ test('checkGitHubUpdate handles tags, untagged commit bumps, subpath monorepos, 
   assert.equal(resSameVerCommit.latestVersion, sha120.slice(0, 7))
   assert.equal(resSameVerCommit.targetSpec, `github:SZC1024/untagged#${sha120}`)
 
+  // Local untagged repo that is AHEAD of origin (remote HEAD is already an ancestor of local HEAD) must report latest
+  const resLocalAhead = await checkGitHubUpdate(
+    { slug: 'SZC1024/untagged', installedVersion: '1.0.0', installedCommit: sha100, localPath: '/tmp/fake-local-repo' },
+    {
+      fetchImpl: async (url) => {
+        if (String(url).includes('info/refs')) return new Response(refsNoTags, { status: 200 })
+        return new Response(JSON.stringify({ name: '@local/untagged', version: '1.0.0' }), { status: 200 })
+      },
+      isCommitAncestorImpl: async (_dir, sha) => sha === sha120,
+    },
+  )
+  assert.equal(resLocalAhead.status, 'latest')
+  assert.equal(resLocalAhead.targetSpec, null)
+
   // Monorepo subpath skips root v1.2.0 tag and checks packages/sub/package.json directly
   const resSubpath = await checkGitHubUpdate(
     { slug: 'SZC1024/mono', installedVersion: '0.5.0', installedCommit: sha100, subpath: 'packages/sub' },
@@ -279,16 +296,172 @@ test('detectInstallMethod and extractLocalPath classify link, relative file, git
 test('readGitOriginUrl extracts origin remote from .git/config and walks up monorepo subdirs', () => {
   const dir = mkdtempSync(join(tmpdir(), 'dsh-ps-git-'))
   try {
+    const sha = '33f1f14f896c27f949d6d1ed911e256bad1742a7'
     mkdirSync(join(dir, '.git'))
+    mkdirSync(join(dir, '.git', 'refs', 'heads'), { recursive: true })
     const sub = join(dir, 'packages', 'my-plugin')
     mkdirSync(sub, { recursive: true })
     writeFileSync(
       join(dir, '.git', 'config'),
-      '[core]\n\trepositoryformatversion = 0\n[remote "origin"]\n\turl = https://tok@github.com/SZC1024/demo-plugin.git\n',
+      '[core]\n\trepositoryformatversion = 0\n[remote "origin"]\n\turl = "https://tok@github.com/SZC1024/demo-plugin.git"\n',
       'utf8',
     )
+    writeFileSync(join(dir, '.git', 'HEAD'), 'ref: refs/heads/main\n', 'utf8')
+    writeFileSync(join(dir, '.git', 'refs', 'heads', 'main'), sha + '\n', 'utf8')
     assert.equal(readGitOriginUrl(dir), 'https://github.com/SZC1024/demo-plugin.git')
     assert.equal(readGitOriginUrl(sub), 'https://github.com/SZC1024/demo-plugin.git')
+    assert.deepEqual(readLocalGitInfo(dir), {
+      repoRoot: resolve(dir),
+      originUrl: 'https://github.com/SZC1024/demo-plugin.git',
+      branch: 'main',
+      headCommit: sha,
+      subpath: null,
+    })
+    assert.deepEqual(readLocalGitInfo(sub), {
+      repoRoot: resolve(dir),
+      originUrl: 'https://github.com/SZC1024/demo-plugin.git',
+      branch: 'main',
+      headCommit: sha,
+      subpath: 'packages/my-plugin',
+    })
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('readLocalGitInfo resolves packed-refs and linked worktree commondir', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsh-ps-wt-'))
+  try {
+    const sha = '42abf9d8703b8b2c22b37a7b4426c41fcd643054'
+    const mainGitDir = join(dir, 'main-repo', '.git')
+    const wtGitDir = join(mainGitDir, 'worktrees', 'wt1')
+    const wtDir = join(dir, 'wt1')
+    mkdirSync(wtGitDir, { recursive: true })
+    mkdirSync(wtDir, { recursive: true })
+    writeFileSync(join(wtDir, '.git'), `gitdir: ${wtGitDir}\n`, 'utf8')
+    writeFileSync(join(wtGitDir, 'commondir'), '../..\n', 'utf8')
+    writeFileSync(join(wtGitDir, 'HEAD'), 'ref: refs/heads/feat\n', 'utf8')
+    writeFileSync(join(mainGitDir, 'config'), '[remote "origin"]\n\turl = git@github.com:SZC1024/wt-plugin.git\n', 'utf8')
+    writeFileSync(join(mainGitDir, 'packed-refs'), `# pack-refs with: peeled\n${sha} refs/heads/feat\n`, 'utf8')
+
+    const info = readLocalGitInfo(wtDir)
+    assert.deepEqual(info, {
+      repoRoot: resolve(wtDir),
+      originUrl: 'git@github.com:SZC1024/wt-plugin.git',
+      branch: 'feat',
+      headCommit: sha,
+      subpath: null,
+    })
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('pullLocalGitRepo refuses dirty/detached/diverged states and fast-forwards clean checkouts', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsh-ps-pull-'))
+  try {
+    // Not a git repo
+    const noGit = await pullLocalGitRepo(dir)
+    assert.equal(noGit.ok, false)
+    assert.equal(noGit.code, 'not-git-repo')
+
+    mkdirSync(join(dir, '.git'))
+    const shaOld = '42abf9d8703b8b2c22b37a7b4426c41fcd643054'
+    const shaNew = 'a341136a0efddba110099e6c4f8359697ad46201'
+
+    // Dirty worktree refusal (must NOT fetch or merge)
+    const dirtyCalls = []
+    const dirtyRes = await pullLocalGitRepo(dir, {
+      execFileImpl: async (_file, args) => {
+        dirtyCalls.push(args.slice(2).join(' '))
+        if (args.includes('--abbrev-ref')) return { stdout: 'main\n', stderr: '' }
+        if (args.includes('--porcelain')) return { stdout: ' M index.js\n', stderr: '' }
+        throw new Error('should not be called')
+      },
+    })
+    assert.equal(dirtyRes.ok, false)
+    assert.equal(dirtyRes.code, 'dirty-worktree')
+    assert.equal(dirtyRes.branch, 'main')
+    assert.deepEqual(dirtyCalls, ['rev-parse --abbrev-ref HEAD', 'status --porcelain'])
+
+    // Detached HEAD refusal
+    const detachedRes = await pullLocalGitRepo(dir, {
+      execFileImpl: async (_file, args) => {
+        if (args.includes('--abbrev-ref')) return { stdout: 'HEAD\n', stderr: '' }
+        throw new Error('should not be called')
+      },
+    })
+    assert.equal(detachedRes.ok, false)
+    assert.equal(detachedRes.code, 'detached-head')
+
+    // Diverged branch refusal
+    const divergedRes = await pullLocalGitRepo(dir, {
+      execFileImpl: async (_file, args) => {
+        if (args.includes('@{u}')) return { stdout: 'origin/main\n', stderr: '' }
+        if (args.includes('--abbrev-ref')) return { stdout: 'main\n', stderr: '' }
+        if (args.includes('--porcelain')) return { stdout: '', stderr: '' }
+        if (args.includes('rev-parse') && args.includes('HEAD')) return { stdout: shaOld + '\n', stderr: '' }
+        if (args.includes('fetch')) return { stdout: '', stderr: '' }
+        if (args.includes('merge')) {
+          const err = new Error('merge failed')
+          err.stderr = 'fatal: Not possible to fast-forward, aborting.'
+          throw err
+        }
+        throw new Error('unexpected')
+      },
+    })
+    assert.equal(divergedRes.ok, false)
+    assert.equal(divergedRes.code, 'diverged')
+    assert.equal(divergedRes.beforeCommit, shaOld)
+
+    // Clean fast-forward update
+    let headReads = 0
+    const seenCalls = []
+    const ffRes = await pullLocalGitRepo(dir, {
+      execFileImpl: async (_file, args, opts) => {
+        assert.equal(opts.env.LC_ALL, 'C')
+        seenCalls.push(args.slice(2).join(' '))
+        if (args.includes('@{u}')) throw new Error('no upstream')
+        if (args.includes('--abbrev-ref')) return { stdout: 'main\n', stderr: '' }
+        if (args.includes('--porcelain')) return { stdout: '', stderr: '' }
+        if (args.includes('rev-parse') && args.includes('HEAD')) {
+          headReads += 1
+          return { stdout: (headReads === 1 ? shaOld : shaNew) + '\n', stderr: '' }
+        }
+        if (args.includes('fetch')) return { stdout: '', stderr: '' }
+        if (args.includes('merge')) {
+          assert.ok(args.includes('--ff-only'))
+          assert.ok(args.includes('refs/remotes/origin/main'))
+          return { stdout: 'Updating...', stderr: '' }
+        }
+        throw new Error('unexpected')
+      },
+    })
+    assert.equal(ffRes.ok, true)
+    assert.equal(ffRes.code, 'updated')
+    assert.equal(ffRes.branch, 'main')
+    assert.equal(ffRes.beforeCommit, shaOld)
+    assert.equal(ffRes.afterCommit, shaNew)
+
+    // Upstream tracking a non-origin remote fetches that exact remote before merging
+    const customRemoteCalls = []
+    const customRes = await pullLocalGitRepo(dir, {
+      execFileImpl: async (_file, args) => {
+        customRemoteCalls.push(args.slice(2).join(' '))
+        if (args.includes('@{u}')) return { stdout: 'refs/remotes/upstream/dev\n', stderr: '' }
+        if (args.includes('--abbrev-ref')) return { stdout: 'dev\n', stderr: '' }
+        if (args.includes('--porcelain')) return { stdout: '', stderr: '' }
+        if (args.includes('rev-parse') && args.includes('HEAD')) return { stdout: shaNew + '\n', stderr: '' }
+        if (args.includes('fetch')) return { stdout: '', stderr: '' }
+        if (args.includes('merge')) return { stdout: 'Already up to date.', stderr: '' }
+        throw new Error('unexpected')
+      },
+    })
+    assert.equal(customRes.ok, true)
+    assert.equal(customRes.code, 'up-to-date')
+    assert.equal(customRes.branch, 'dev')
+    assert.ok(customRemoteCalls.includes('fetch upstream --tags'))
+    assert.ok(customRemoteCalls.includes('merge --ff-only refs/remotes/upstream/dev'))
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
@@ -372,19 +545,26 @@ test('resolveOfficialUpdateTarget detects outdated official add-on targets', () 
   )
 })
 
-test('buildPluginSourcesReport classifies sources and restricts canCheckGitHub strictly to GitHub sourceSpec', () => {
+test('buildPluginSourcesReport classifies sources and enables GitHub checks for GitHub specs and local GitHub checkouts', () => {
   const root = mkdtempSync(join(tmpdir(), 'dsh-ps-prof-'))
   try {
     const mineLocalDir = join(root, 'my-github-plugin')
     const pureLocalDir = join(root, 'local-only-plugin')
     const profileDir = join(root, 'profile')
+    const localHeadSha = '42abf9d8703b8b2c22b37a7b4426c41fcd643054'
 
-    mkdirSync(join(mineLocalDir, '.git'), { recursive: true })
+    mkdirSync(join(mineLocalDir, '.git', 'refs', 'heads'), { recursive: true })
     writeFileSync(join(mineLocalDir, '.git', 'config'), '[remote "origin"]\n\turl = https://github.com/SZC1024/my-github-plugin.git\n', 'utf8')
+    writeFileSync(join(mineLocalDir, '.git', 'HEAD'), 'ref: refs/heads/main\n', 'utf8')
+    writeFileSync(join(mineLocalDir, '.git', 'refs', 'heads', 'main'), localHeadSha + '\n', 'utf8')
     writeFileSync(join(mineLocalDir, 'package.json'), JSON.stringify({ name: '@local/my-github-plugin', version: '1.0.0' }), 'utf8')
 
     mkdirSync(pureLocalDir, { recursive: true })
-    writeFileSync(join(pureLocalDir, 'package.json'), JSON.stringify({ name: '@local/local-only-plugin', version: '0.1.0' }), 'utf8')
+    writeFileSync(
+      join(pureLocalDir, 'package.json'),
+      JSON.stringify({ name: '@local/local-only-plugin', version: '0.1.0', homepage: 'https://github.com/other/local-only' }),
+      'utf8',
+    )
 
     const gitlabModDir = join(profileDir, 'node_modules', 'gitlab-pkg')
     mkdirSync(gitlabModDir, { recursive: true })
@@ -417,6 +597,16 @@ test('buildPluginSourcesReport classifies sources and restricts canCheckGitHub s
 
     const report = buildPluginSourcesReport(bundles, { profileDir, ownOwners: ['SZC1024'], canSaveOwners: true })
     const byName = Object.fromEntries(report.items.map(i => [i.name, i]))
+
+    // Local link with GitHub `.git/config` origin IS eligible for GitHub update checks
+    assert.equal(byName['@local/my-github-plugin'].canCheckGitHub, true)
+    assert.equal(byName['@local/my-github-plugin'].sourceGitHub?.slug, 'SZC1024/my-github-plugin')
+    assert.equal(byName['@local/my-github-plugin'].gitRef, 'main')
+    assert.equal(byName['@local/my-github-plugin'].gitCommit, localHeadSha)
+
+    // Plain local directory without `.git` origin must NOT be marked canCheckGitHub even if homepage mentions GitHub
+    assert.equal(byName['@local/local-only-plugin'].canCheckGitHub, false)
+    assert.equal(byName['@local/local-only-plugin'].sourceGitHub, null)
 
     assert.equal(byName['my-remote-plugin'].canCheckGitHub, true)
     assert.equal(byName['my-remote-plugin'].sourceGitHub?.slug, 'SZC1024/my-remote-plugin')
@@ -910,4 +1100,107 @@ test('Host discover endpoint caches scan results, supports force=1, and re-annot
   assert.equal(discoverCalls, 2)
   assert.equal(r3.cached, false)
   clearDiscoveryCache()
+})
+
+test('Host check-github and pull-local endpoints support locally linked GitHub checkouts and reject non-local plugins', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'dsh-ps-local-pull-'))
+  try {
+    const localRepo = join(root, 'dsh-plugin-sources')
+    const localHead = '42abf9d8703b8b2c22b37a7b4426c41fcd643054'
+    const remoteHead = 'a341136a0efddba110099e6c4f8359697ad46201'
+    mkdirSync(join(localRepo, '.git', 'refs', 'heads'), { recursive: true })
+    writeFileSync(join(localRepo, '.git', 'config'), '[remote "origin"]\n\turl = https://github.com/SZC1024/dsh-plugin-sources.git\n', 'utf8')
+    writeFileSync(join(localRepo, '.git', 'HEAD'), 'ref: refs/heads/main\n', 'utf8')
+    writeFileSync(join(localRepo, '.git', 'refs', 'heads', 'main'), localHead + '\n', 'utf8')
+    writeFileSync(join(localRepo, 'package.json'), JSON.stringify({ name: '@local/dsh-plugin-sources', version: '1.2.0' }), 'utf8')
+
+    const routes = new Map()
+    const checkTargets = []
+    const pulledDirs = []
+
+    const mockScope = {
+      connection: {
+        fetch: {
+          register(route) {
+            routes.set(route.path, route)
+            return () => {}
+          },
+        },
+      },
+      effect(fn) { return fn() },
+    }
+    const mockCtx = {
+      fiber: { entry: { id: 'include:plugin-sources' } },
+      get() { return undefined },
+      pluginManager: {
+        async listBundles(opts) {
+          const all = [
+            { name: '@local/dsh-plugin-sources', installed: true, enabled: true, version: '1.2.0', source: `link:${localRepo}`, rows: [] },
+            { name: 'dsh-pet', installed: true, enabled: true, version: '0.4.14', update: 'registry', source: 'dsh-pet@0.4.14', rows: [] },
+          ]
+          return opts?.names ? all.filter(b => opts.names.includes(b.name)) : all
+        },
+      },
+      on() { return () => {} },
+      inject(_deps, cb) { cb(mockScope) },
+    }
+
+    apply(mockCtx, {
+      ownOwners: ['SZC1024'],
+      _checkGitHubImpl: async (target) => {
+        checkTargets.push(target)
+        return {
+          status: 'available',
+          latestVersion: '1.3.0',
+          latestTag: 'v1.3.0',
+          latestCommit: remoteHead,
+          targetSpec: `github:${target.slug}#${remoteHead}`,
+          isCommitUpdate: false,
+          reason: null,
+        }
+      },
+      _pullLocalImpl: async (dir) => {
+        pulledDirs.push(dir)
+        return { ok: true, code: 'updated', branch: 'main', beforeCommit: localHead, afterCommit: remoteHead, reason: null }
+      },
+    })
+
+    assert.ok(routes.has(PULL_LOCAL_PATH))
+
+    // check-github checks locally linked GitHub checkout with its HEAD commit
+    const checkRes = await routes.get(CHECK_GITHUB_PATH).fetch(
+      new Request('http://localhost' + CHECK_GITHUB_PATH + '?name=' + encodeURIComponent('@local/dsh-plugin-sources')),
+    )
+    assert.equal(checkRes.status, 200)
+    const checkData = await checkRes.json()
+    assert.equal(checkData.status, 'available')
+    assert.equal(checkData.latestVersion, '1.3.0')
+    assert.equal(checkTargets.length, 1)
+    assert.equal(checkTargets[0].slug, 'SZC1024/dsh-plugin-sources')
+    assert.equal(checkTargets[0].installedVersion, '1.2.0')
+    assert.equal(checkTargets[0].installedCommit, localHead)
+
+    // pull-local pulls the local checkout
+    const pullRes = await routes.get(PULL_LOCAL_PATH).fetch(new Request('http://localhost' + PULL_LOCAL_PATH, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ name: '@local/dsh-plugin-sources' }),
+    }))
+    assert.equal(pullRes.status, 200)
+    const pullData = await pullRes.json()
+    assert.equal(pullData.ok, true)
+    assert.equal(pullData.code, 'updated')
+    assert.deepEqual(pulledDirs, [localRepo])
+
+    // pull-local rejects non-local registry plugin with 400
+    const badPull = await routes.get(PULL_LOCAL_PATH).fetch(new Request('http://localhost' + PULL_LOCAL_PATH, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ name: 'dsh-pet' }),
+    }))
+    assert.equal(badPull.status, 400)
+    assert.equal((await badPull.json()).code, 'not-local-git')
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
 })

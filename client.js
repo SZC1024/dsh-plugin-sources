@@ -11,6 +11,7 @@ window.__ModuleLoader__.load({
     const API_CHECK_GH_ROUTE = 'api/plugin-sources/v1/check-github';
     const API_DISCOVER_GH_ROUTE = 'api/plugin-sources/v1/discover';
     const API_OWN_OWNERS_ROUTE = 'api/plugin-sources/v1/own-owners';
+    const API_PULL_LOCAL_ROUTE = 'api/plugin-sources/v1/pull-local';
 
     const DICT = {
       zh: {
@@ -38,6 +39,7 @@ window.__ModuleLoader__.load({
         badgeBuiltIn: 'DSH 内置',
         badgeUpdateAvailable: '可更新 {label}',
         badgeLocalChanged: '本地已改动，待重载',
+        badgeLocalChangedShort: '待重载',
         badgeUpdateBlocked: '新版需升级 DSH',
         badgeChecking: '检查中…',
         badgeCheckFailed: '检查失败',
@@ -89,6 +91,24 @@ window.__ModuleLoader__.load({
         reloadDone: '已重新加载',
         reloadRestart: '需重启 DSH 生效',
         reloadFailed: '重载失败：{reason}',
+        pullLocalBtn: '拉取 {label}',
+        pullLocalAria: '拉取本地仓库 {name} 到 {label}',
+        confirmPullBtn: '确认拉取 {from} → {to}',
+        confirmPullShortBtn: '确认拉取 {to}',
+        confirmPullAria: '确认拉取 {name} 到 {to}',
+        pullingLocalBtn: '拉取中…',
+        pullDoneReloaded: '已拉取 {label} 并重载',
+        pullDoneOnly: '已拉取 {label}',
+        pullDoneReloadSelf: '已拉取 {label}，重启 DSH 后生效',
+        pullDoneManualReload: '已拉取 {label}，请重载或重启 DSH 生效',
+        pullDoneRestart: '已拉取 {label}，重启 DSH 后生效',
+        pullDoneNeedReload: '已拉取 {label}，请手动热重载或重启 DSH（{reason}）',
+        pullDoneUpToDate: '本地分支已是最新',
+        pullDoneBranchUpToDate: '当前分支 {branch} 已是最新（远程默认分支可能有更新）',
+        pullDirtyWorktree: '本地仓库有未提交改动，请先提交或暂存后再拉取。',
+        pullDetachedHead: '本地仓库处于游离 HEAD 状态，请先切换到分支后再拉取。',
+        pullDiverged: '本地分支与远程存在分叉，无法快进拉取，请手动 git pull 处理。',
+        pullFailed: '拉取失败：{reason}',
         recheckOne: '重试检查',
         recheckOneAria: '重新检查 {name} 的更新',
         openDetailsBtn: '打开详情页',
@@ -166,6 +186,7 @@ window.__ModuleLoader__.load({
         badgeBuiltIn: 'Built-in',
         badgeUpdateAvailable: 'Update {label}',
         badgeLocalChanged: 'Local changes pending reload',
+        badgeLocalChangedShort: 'Pending reload',
         badgeUpdateBlocked: 'Needs newer DSH',
         badgeChecking: 'Checking…',
         badgeCheckFailed: 'Check failed',
@@ -217,6 +238,24 @@ window.__ModuleLoader__.load({
         reloadDone: 'Reloaded',
         reloadRestart: 'Restart DSH to apply',
         reloadFailed: 'Reload failed: {reason}',
+        pullLocalBtn: 'Pull {label}',
+        pullLocalAria: 'Pull local repository {name} to {label}',
+        confirmPullBtn: 'Confirm pull {from} → {to}',
+        confirmPullShortBtn: 'Confirm pull {to}',
+        confirmPullAria: 'Confirm pulling {name} to {to}',
+        pullingLocalBtn: 'Pulling…',
+        pullDoneReloaded: 'Pulled {label} and reloaded',
+        pullDoneOnly: 'Pulled {label}',
+        pullDoneReloadSelf: 'Pulled {label}; restart DSH to apply',
+        pullDoneManualReload: 'Pulled {label}; reload or restart DSH to apply',
+        pullDoneRestart: 'Pulled {label}; restart DSH to apply',
+        pullDoneNeedReload: 'Pulled {label}; reload or restart DSH to apply ({reason})',
+        pullDoneUpToDate: 'Local branch is already up to date',
+        pullDoneBranchUpToDate: 'Current branch {branch} is already up to date (remote default branch may be ahead)',
+        pullDirtyWorktree: 'Local repo has uncommitted changes; commit or stash them before pulling.',
+        pullDetachedHead: 'Local repo is on a detached HEAD; check out a branch before pulling.',
+        pullDiverged: 'Local branch diverged from origin and cannot fast-forward; run git pull manually.',
+        pullFailed: 'Pull failed: {reason}',
         recheckOne: 'Retry check',
         recheckOneAria: 'Retry update check for {name}',
         openDetailsBtn: 'Open details',
@@ -1104,7 +1143,7 @@ body[data-ds-dark-theme] .dsh-ps-badge {
           const itemCommit = item.gitCommit || null;
           if (checkEntry.installedCommit !== itemCommit) return null;
           return {
-            kind: 'github',
+            kind: item.installMethod === 'local' ? 'local-git' : 'github',
             version: checkEntry.summary.latestVersion,
             registry: null,
             spec: checkEntry.summary.targetSpec,
@@ -1993,6 +2032,149 @@ body[data-ds-dark-theme] .dsh-ps-badge {
         }
       }
 
+      async function runLocalGitPull(item, avail, displayTitle, canReload) {
+        if (!item || !avail || isAnyMutationRunning()) return;
+        const targetLabel = formatUpdateLabel(avail);
+        const isSelf = item.name === SELF_PACKAGE;
+
+        patch({
+          actions: {
+            ...state.actions,
+            [item.name]: { phase: 'running', kind: 'pull', step: 'installing', requestId: null, pkgTitle: displayTitle },
+          },
+        });
+
+        try {
+          const res = await callHostApi(API_PULL_LOCAL_ROUTE, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ name: item.name }),
+          });
+          const data = await res.json().catch(() => null);
+          if (!res.ok || !data || !data.ok) {
+            const code = data && data.code ? data.code : null;
+            const reason = (data && data.reason) || ('HTTP ' + res.status);
+            const key = code === 'dirty-worktree'
+              ? 'pullDirtyWorktree'
+              : (code === 'detached-head'
+                  ? 'pullDetachedHead'
+                  : (code === 'diverged' ? 'pullDiverged' : 'pullFailed'));
+            patch({
+              actions: {
+                ...state.actions,
+                [item.name]: { phase: 'done', tone: 'error', key, params: { reason }, pkgTitle: displayTitle },
+              },
+            });
+            return;
+          }
+
+          if (data.code === 'up-to-date') {
+            const branchName = typeof data.branch === 'string' && data.branch.trim() ? data.branch.trim() : null;
+            patch({
+              actions: {
+                ...state.actions,
+                [item.name]: {
+                  phase: 'done',
+                  tone: branchName ? 'warn' : 'success',
+                  key: branchName ? 'pullDoneBranchUpToDate' : 'pullDoneUpToDate',
+                  params: branchName ? { branch: branchName } : {},
+                  pkgTitle: displayTitle,
+                },
+              },
+            });
+            await settleAfterMutation(item.name, true);
+            return;
+          }
+
+          const pm = getPmRemote();
+          if (!isSelf && item.enabled && !item.readOnlyReason && canReload && pm && typeof pm.setBundleEnabled === 'function') {
+            patch({
+              actions: {
+                ...state.actions,
+                [item.name]: { phase: 'running', kind: 'pull', step: 'reloading', requestId: null, pkgTitle: displayTitle },
+              },
+            });
+            try {
+              const answer = await pm.setBundleEnabled(item.name, true);
+              if (!answer || !answer.ok) {
+                throw new Error(answer && answer.error ? answer.error.message : 'RPC error');
+              }
+              const ch = answer.value;
+              if (ch.application === 'failed') {
+                throw new Error(ch.error ? (ch.error.diagnostic || ch.error.code) : 'failed');
+              }
+              const isRestart = ch.application === 'restart-required';
+              patch({
+                actions: {
+                  ...state.actions,
+                  [item.name]: {
+                    phase: 'done',
+                    tone: isRestart ? 'warn' : 'success',
+                    key: isRestart ? 'pullDoneRestart' : 'pullDoneReloaded',
+                    params: { label: targetLabel },
+                    pkgTitle: displayTitle,
+                  },
+                },
+              });
+            } catch (reloadErr) {
+              patch({
+                actions: {
+                  ...state.actions,
+                [item.name]: {
+                  phase: 'done',
+                  tone: 'warn',
+                  key: 'pullDoneNeedReload',
+                  params: { label: targetLabel, reason: reloadErr instanceof Error ? reloadErr.message : String(reloadErr) },
+                  pkgTitle: displayTitle,
+                },
+              },
+            });
+            }
+          } else if (!item.enabled) {
+            patch({
+              actions: {
+                ...state.actions,
+                [item.name]: {
+                  phase: 'done',
+                  tone: 'success',
+                  key: 'pullDoneOnly',
+                  params: { label: targetLabel },
+                  pkgTitle: displayTitle,
+                },
+              },
+            });
+          } else {
+            patch({
+              actions: {
+                ...state.actions,
+                [item.name]: {
+                  phase: 'done',
+                  tone: 'warn',
+                  key: isSelf ? 'pullDoneReloadSelf' : 'pullDoneManualReload',
+                  params: { label: targetLabel },
+                  pkgTitle: displayTitle,
+                },
+              },
+            });
+          }
+
+          await settleAfterMutation(item.name, true);
+        } catch (err) {
+          patch({
+            actions: {
+              ...state.actions,
+              [item.name]: {
+                phase: 'done',
+                tone: 'error',
+                key: 'pullFailed',
+                params: { reason: err instanceof Error ? err.message : String(err) },
+                pkgTitle: displayTitle,
+              },
+            },
+          });
+        }
+      }
+
       async function saveOwnOwners(rawText) {
         const res = await callHostApi(API_OWN_OWNERS_ROUTE, {
           method: 'POST',
@@ -2158,6 +2340,7 @@ body[data-ds-dark-theme] .dsh-ps-badge {
         runGitHubUpdate(item, avail, displayTitle, canUseUpdateBundle) { void runGitHubUpdate(item, avail, displayTitle, canUseUpdateBundle); },
         runOfficialTargetUpdate(item, displayTitle) { void runOfficialTargetUpdate(item, displayTitle); },
         runLocalReload(item, displayTitle) { void runLocalReload(item, displayTitle); },
+        runLocalGitPull(item, avail, displayTitle, canReload) { void runLocalGitPull(item, avail, displayTitle, canReload); },
         runInstallDiscovered(plugin, displayTitle) { void runInstallDiscovered(plugin, displayTitle); },
         runEnableBundle(pkgName, displayTitle) { void runEnableBundle(pkgName, displayTitle); },
         saveOwnOwners,
@@ -2234,6 +2417,9 @@ body[data-ds-dark-theme] .dsh-ps-badge {
 
     function updateStepLabel(action, t) {
       if (!action || action.phase !== 'running') return '';
+      if (action.kind === 'pull') {
+        return action.step === 'reloading' ? t('reloadingLocalBtn') : t('pullingLocalBtn');
+      }
       if (action.kind === 'reload') return t('reloadingLocalBtn');
       if (action.kind === 'install') return t('installingBtn');
       if (action.kind === 'enable') return t('enablingBtn');
@@ -2776,7 +2962,10 @@ body[data-ds-dark-theme] .dsh-ps-badge {
                     'aria-pressed': filter === p.id,
                     'data-empty': p.empty ? 'true' : 'false',
                     'data-highlight': p.highlight ? 'true' : 'false',
-                    onClick: () => setFilter(p.id),
+                    onClick: () => {
+                      setConfirmingPkg(null);
+                      setFilter(p.id);
+                    },
                   },
                     p.dot ? h('span', { className: 'dsh-ps-pill-dot ' + p.dot, 'aria-hidden': 'true' }) : null,
                     h('span', null, p.label)
@@ -3039,20 +3228,28 @@ body[data-ds-dark-theme] .dsh-ps-badge {
                           }, t('badgeCheckFailed'));
                         }
                       }
+                      const localChangedExtraBadge = (avail && item.localChanged && item.enabled)
+                        ? h('span', { className: 'dsh-ps-badge', 'data-tone': 'warn' }, t('badgeLocalChangedShort'))
+                        : null;
 
                       const primaryButtons = [];
                       let extraHint = null;
+                      const isUpdateActionRunning = Boolean(isActionRunning && (actionEntry.kind === 'update' || actionEntry.kind === 'pull'));
+                      const isReloadActionRunning = Boolean(isActionRunning && actionEntry.kind === 'reload');
+                      const isEnableActionRunning = Boolean(isActionRunning && actionEntry.kind === 'enable');
                       if (avail) {
-                        const canDirectUpdate = !isSelf && (
+                        const isLocalGitUpdate = avail.kind === 'local-git';
+                        const canPullLocal = isLocalGitUpdate && !item.readOnlyReason && (canUpdateRegistry || canReplaceBundle || canSetBundle);
+                        const canDirectUpdate = canPullLocal || (!isSelf && (
                           (avail.kind === 'official' && canReplaceBundle)
                           || (avail.kind === 'registry' && item.updateMode === 'registry' && canUpdateRegistry)
                           || (avail.kind === 'github' && Boolean(avail.spec) && (
                             (item.updateMode === 'git' && canUpdateRegistry && !avail.isCommitUpdate && isSemverGreater(avail.version, item.version))
                             || canReplaceBundle
                           ))
-                        );
+                        ));
                         if (canDirectUpdate) {
-                          if (isActionRunning) {
+                          if (isUpdateActionRunning) {
                             primaryButtons.push(
                               h('button', {
                                 key: 'updating',
@@ -3065,8 +3262,8 @@ body[data-ds-dark-theme] .dsh-ps-badge {
                             );
                           } else if (isConfirming) {
                             const confirmText = versionLabel
-                              ? t('confirmUpdateBtn', { from: versionLabel, to: availLabel })
-                              : t('confirmUpdateShortBtn', { to: availLabel });
+                              ? t(isLocalGitUpdate ? 'confirmPullBtn' : 'confirmUpdateBtn', { from: versionLabel, to: availLabel })
+                              : t(isLocalGitUpdate ? 'confirmPullShortBtn' : 'confirmUpdateShortBtn', { to: availLabel });
                             primaryButtons.push(
                               h('button', {
                                 key: 'confirm',
@@ -3074,11 +3271,13 @@ body[data-ds-dark-theme] .dsh-ps-badge {
                                 className: 'dsh-ps-btn',
                                 'data-variant': 'primary',
                                 disabled: anyActionRunning,
-                                'aria-label': t('confirmUpdateAria', { name: title, to: availLabel }),
+                                'aria-label': t(isLocalGitUpdate ? 'confirmPullAria' : 'confirmUpdateAria', { name: title, to: availLabel }),
                                 onClick: () => {
                                   setConfirmingPkg(null);
                                   if (avail.kind === 'official') {
                                     store.runOfficialTargetUpdate(item, title);
+                                  } else if (isLocalGitUpdate) {
+                                    store.runLocalGitPull(item, avail, title, canSetBundle);
                                   } else if (avail.kind === 'github') {
                                     store.runGitHubUpdate(item, avail, title, canUpdateRegistry);
                                   } else {
@@ -3101,9 +3300,9 @@ body[data-ds-dark-theme] .dsh-ps-badge {
                                 className: 'dsh-ps-btn',
                                 'data-variant': 'primary',
                                 disabled: anyActionRunning,
-                                'aria-label': t('updateBtnAria', { name: title, label: availLabel }),
+                                'aria-label': t(isLocalGitUpdate ? 'pullLocalAria' : 'updateBtnAria', { name: title, label: availLabel }),
                                 onClick: () => setConfirmingPkg(item.name),
-                              }, t('updateBtn', { label: availLabel }))
+                              }, t(isLocalGitUpdate ? 'pullLocalBtn' : 'updateBtn', { label: availLabel }))
                             );
                           }
                         } else if (isSelf && avail.kind === 'github') {
@@ -3119,6 +3318,22 @@ body[data-ds-dark-theme] .dsh-ps-badge {
                             }, t('openDetailsBtn'))
                           );
                         }
+                        if (item.installMethod === 'local' && item.localChanged && item.enabled && !item.readOnlyReason && !isSelf && canSetBundle && !isConfirming) {
+                          primaryButtons.push(
+                            h('button', {
+                              key: 'reload',
+                              type: 'button',
+                              className: 'dsh-ps-btn',
+                              disabled: anyActionRunning,
+                              'aria-busy': isReloadActionRunning,
+                              'aria-label': t('reloadLocalAria', { name: title }),
+                              onClick: () => {
+                                setConfirmingPkg(null);
+                                store.runLocalReload(item, title);
+                              },
+                            }, isReloadActionRunning ? updateStepLabel(actionEntry, t) : t('reloadLocalBtn'))
+                          );
+                        }
                       } else if (item.installMethod === 'local' && item.localChanged && item.enabled && !item.readOnlyReason && !isSelf && canSetBundle) {
                         primaryButtons.push(
                           h('button', {
@@ -3127,10 +3342,13 @@ body[data-ds-dark-theme] .dsh-ps-badge {
                             className: 'dsh-ps-btn',
                             'data-variant': 'primary',
                             disabled: anyActionRunning,
-                            'aria-busy': isActionRunning,
+                            'aria-busy': isReloadActionRunning,
                             'aria-label': t('reloadLocalAria', { name: title }),
-                            onClick: () => store.runLocalReload(item, title),
-                          }, isActionRunning ? updateStepLabel(actionEntry, t) : t('reloadLocalBtn'))
+                            onClick: () => {
+                              setConfirmingPkg(null);
+                              store.runLocalReload(item, title);
+                            },
+                          }, isReloadActionRunning ? updateStepLabel(actionEntry, t) : t('reloadLocalBtn'))
                         );
                       } else if (checkEntry && checkEntry.phase === 'done' && checkEntry.summary && checkEntry.summary.status === 'refused' && checkable) {
                         primaryButtons.push(
@@ -3153,18 +3371,22 @@ body[data-ds-dark-theme] .dsh-ps-badge {
                           }, t('openDetailsBtn'))
                         );
                       }
-                      if (!item.enabled && !item.errorCode && !item.readOnlyReason && !isSelf && canSetBundle) {
+                      if (!item.enabled && !item.errorCode && !item.readOnlyReason && !isSelf && canSetBundle && !isConfirming) {
+                        const enableProps = {
+                          key: 'enable',
+                          type: 'button',
+                          className: 'dsh-ps-btn',
+                          disabled: anyActionRunning || isActionRunning,
+                          'aria-busy': isEnableActionRunning,
+                          'aria-label': t('enableBtnAria', { name: title }),
+                          onClick: () => {
+                            setConfirmingPkg(null);
+                            store.runEnableBundle(item.name, title);
+                          },
+                        };
+                        if (!avail) enableProps['data-variant'] = 'primary';
                         primaryButtons.push(
-                          h('button', {
-                            key: 'enable',
-                            type: 'button',
-                            className: 'dsh-ps-btn',
-                            'data-variant': 'primary',
-                            disabled: anyActionRunning || isActionRunning,
-                            'aria-busy': isActionRunning,
-                            'aria-label': t('enableBtnAria', { name: title }),
-                            onClick: () => store.runEnableBundle(item.name, title),
-                          }, isActionRunning ? updateStepLabel(actionEntry, t) : t('enableBtn'))
+                          h('button', enableProps, isEnableActionRunning ? updateStepLabel(actionEntry, t) : t('enableBtn'))
                         );
                       }
 
@@ -3203,7 +3425,8 @@ body[data-ds-dark-theme] .dsh-ps-badge {
                               h('span', { className: 'dsh-ps-badge', 'data-tone': badge.tone }, badge.label),
                               versionLabel ? h('span', { className: 'dsh-ps-pkg' }, versionLabel) : null,
                               errorBadge,
-                              updateBadge
+                              updateBadge,
+                              localChangedExtraBadge
                             ),
                             h('span', { className: 'dsh-ps-state', 'data-enabled': item.enabled ? 'true' : 'false' },
                               h('span', { className: 'dsh-ps-state-dot', 'aria-hidden': 'true' }),

@@ -1,12 +1,16 @@
+import { execFile } from 'node:child_process'
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { dirname, isAbsolute, join, resolve } from 'node:path'
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
+import { promisify } from 'node:util'
 
 const IGNORED_DIRS = new Set(['.git', 'node_modules', 'coverage', '.vscode', '.idea'])
 const RUNTIME_EXT_RE = /\.(?:[cm]?js|[cm]?ts|tsx|jsx|json|ya?ml|css|svg)$/i
 const FULL_COMMIT_RE = /^[0-9a-f]{40}$/i
 const SEMVER_RE = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/
 const GITHUB_OWNER_RE = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/
+
+const execFileAsync = promisify(execFile)
 
 /**
  * Parse a SemVer string into comparable components, or `null` if invalid.
@@ -346,10 +350,12 @@ export function parseGitUploadPackRefs(body) {
  *   installedCommit?: string | null,
  *   sourceSpec?: string | null,
  *   subpath?: string | null,
+ *   localPath?: string | null,
  * }} target
  * @param {{
  *   fetchImpl?: typeof fetch,
  *   timeoutMs?: number,
+ *   isCommitAncestorImpl?: (dir: string, commitSha: string) => Promise<boolean>,
  * }} [options]
  * @returns {Promise<{
  *   status: 'available' | 'latest' | 'refused',
@@ -386,6 +392,10 @@ export async function checkGitHubUpdate(target, options = {}) {
   const normInstalledCommit = typeof target.installedCommit === 'string' && FULL_COMMIT_RE.test(target.installedCommit.trim())
     ? target.installedCommit.trim().toLowerCase()
     : null
+  const localPath = typeof target.localPath === 'string' && target.localPath.trim() ? target.localPath.trim() : null
+  const isCommitAncestorFn = typeof options.isCommitAncestorImpl === 'function'
+    ? options.isCommitAncestorImpl
+    : isLocalGitCommitAncestor
   const includePrerelease = Boolean(installedVersion && installedVersion.includes('-'))
 
   const controller = new AbortController()
@@ -505,15 +515,22 @@ export async function checkGitHubUpdate(target, options = {}) {
 
           // For untagged repos (no SemVer tags), if the pinned commit moved ahead on the same or missing version,
           // surface it explicitly as a commit update (formatted `@<shortSha>`, installed via replace-spec).
+          // For locally linked checkouts, first ensure the remote commit is not already an ancestor of local HEAD
+          // so unpushed local commits ahead of origin never trigger false-positive update alerts.
           if (eligibleTags.length === 0 && normInstalledCommit && headCommit !== normInstalledCommit) {
-            return {
-              status: 'available',
-              latestVersion: headCommit.slice(0, 7),
-              latestTag: null,
-              latestCommit: headCommit,
-              targetSpec: buildPinnedSpec(headCommit),
-              isCommitUpdate: true,
-              reason: null,
+            const alreadyInLocalHistory = localPath
+              ? await isCommitAncestorFn(localPath, headCommit)
+              : false
+            if (!alreadyInLocalHistory) {
+              return {
+                status: 'available',
+                latestVersion: headCommit.slice(0, 7),
+                latestTag: null,
+                latestCommit: headCommit,
+                targetSpec: buildPinnedSpec(headCommit),
+                isCommitUpdate: true,
+                reason: null,
+              }
             }
           }
 
@@ -555,17 +572,18 @@ export async function checkGitHubUpdate(target, options = {}) {
 }
 
 /**
- * Extract the `origin` remote URL from a local `.git/config` file without spawning git.
- * Walks up to `maxDepth` parent directories so monorepo subdirectories still resolve.
+ * Locate the nearest Git worktree root and `.git` directory for `dir` without spawning git.
+ * Supports regular repositories as well as worktrees/submodules where `.git` is a gitdir pointer file.
  *
  * @param {string} dir
  * @param {number} [maxDepth=5]
- * @returns {string | null}
+ * @returns {{ repoRoot: string, gitDir: string, commonDir: string, subpath: string | null } | null}
  */
-export function readGitOriginUrl(dir, maxDepth = 5) {
+function locateLocalGitRepo(dir, maxDepth = 5) {
   if (typeof dir !== 'string' || !dir) return null
   try {
-    let current = resolve(dir)
+    const start = resolve(dir)
+    let current = start
     for (let depth = 0; depth <= maxDepth; depth++) {
       const gitEntry = join(current, '.git')
       if (existsSync(gitEntry)) {
@@ -580,23 +598,20 @@ export function readGitOriginUrl(dir, maxDepth = 5) {
           // `.git` is a directory (normal case).
         }
 
-        const configPath = join(gitDir, 'config')
-        if (!existsSync(configPath)) return null
-        const content = readFileSync(configPath, 'utf8')
-        let inOrigin = false
-        for (const rawLine of content.split(/\r?\n/)) {
-          const line = rawLine.trim()
-          if (!line || line.startsWith('#') || line.startsWith(';')) continue
-          if (line.startsWith('[')) {
-            inOrigin = /^\[remote\s+"origin"\]$/i.test(line)
-            continue
-          }
-          if (inOrigin) {
-            const match = /^url\s*=\s*(.+)$/i.exec(line)
-            if (match) return sanitizeSpec(match[1])
+        let commonDir = gitDir
+        const commondirPath = join(gitDir, 'commondir')
+        if (existsSync(commondirPath)) {
+          try {
+            const relCommon = readFileSync(commondirPath, 'utf8').trim()
+            if (relCommon) commonDir = resolve(gitDir, relCommon)
+          } catch {
+            // fall back to gitDir
           }
         }
-        return null
+
+        const relRaw = relative(current, start).replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')
+        const subpath = relRaw && relRaw !== '.' && !relRaw.startsWith('..') ? relRaw : null
+        return { repoRoot: current, gitDir, commonDir, subpath }
       }
 
       const parent = dirname(current)
@@ -607,6 +622,301 @@ export function readGitOriginUrl(dir, maxDepth = 5) {
     return null
   }
   return null
+}
+
+/**
+ * Resolve a Git ref name (e.g. `refs/heads/main`) to a 40-char commit SHA from loose
+ * refs or `packed-refs` without spawning git.
+ *
+ * @param {string} gitDir
+ * @param {string} commonDir
+ * @param {string} refName
+ * @returns {string | null}
+ */
+function resolveGitRefCommit(gitDir, commonDir, refName) {
+  const cleanRef = refName.replace(/^\/+/, '')
+  const looseCandidates = commonDir === gitDir
+    ? [join(gitDir, cleanRef)]
+    : [join(gitDir, cleanRef), join(commonDir, cleanRef)]
+
+  for (const loosePath of looseCandidates) {
+    if (!existsSync(loosePath)) continue
+    try {
+      const text = readFileSync(loosePath, 'utf8').trim()
+      if (FULL_COMMIT_RE.test(text)) return text.toLowerCase()
+    } catch {
+      // continue to next candidate
+    }
+  }
+
+  const packedCandidates = commonDir === gitDir
+    ? [join(gitDir, 'packed-refs')]
+    : [join(gitDir, 'packed-refs'), join(commonDir, 'packed-refs')]
+
+  for (const packedPath of packedCandidates) {
+    if (!existsSync(packedPath)) continue
+    try {
+      const lines = readFileSync(packedPath, 'utf8').split(/\r?\n/)
+      for (const rawLine of lines) {
+        const line = rawLine.trim()
+        if (!line || line.startsWith('#') || line.startsWith('^')) continue
+        const sp = line.indexOf(' ')
+        if (sp === -1) continue
+        const sha = line.slice(0, sp).trim()
+        const name = line.slice(sp + 1).trim()
+        if (name === cleanRef && FULL_COMMIT_RE.test(sha)) {
+          return sha.toLowerCase()
+        }
+      }
+    } catch {
+      // ignore unreadable packed-refs
+    }
+  }
+  return null
+}
+
+/**
+ * Inspect local Git metadata (`origin` remote URL, current branch, HEAD commit, and
+ * monorepo subpath) directly from `.git` files without spawning git.
+ *
+ * @param {string} dir
+ * @param {number} [maxDepth=5]
+ * @returns {{
+ *   repoRoot: string,
+ *   originUrl: string | null,
+ *   branch: string | null,
+ *   headCommit: string | null,
+ *   subpath: string | null,
+ * } | null}
+ */
+export function readLocalGitInfo(dir, maxDepth = 5) {
+  const repo = locateLocalGitRepo(dir, maxDepth)
+  if (!repo) return null
+
+  let originUrl = null
+  const configPath = join(repo.commonDir, 'config')
+  if (existsSync(configPath)) {
+    try {
+      const content = readFileSync(configPath, 'utf8')
+      let inOrigin = false
+      for (const rawLine of content.split(/\r?\n/)) {
+        const line = rawLine.trim()
+        if (!line || line.startsWith('#') || line.startsWith(';')) continue
+        if (line.startsWith('[')) {
+          inOrigin = /^\[remote\s+"origin"\]$/i.test(line)
+          continue
+        }
+        if (inOrigin) {
+          const match = /^url\s*=\s*(.+)$/i.exec(line)
+          if (match) {
+            let rawUrl = match[1].trim()
+            if (rawUrl.length >= 2 && rawUrl.startsWith('"') && rawUrl.endsWith('"')) {
+              rawUrl = rawUrl.slice(1, -1).replace(/\\"/g, '"')
+            }
+            originUrl = sanitizeSpec(rawUrl)
+            break
+          }
+        }
+      }
+    } catch {
+      originUrl = null
+    }
+  }
+
+  let branch = null
+  let headCommit = null
+  const headPath = join(repo.gitDir, 'HEAD')
+  if (existsSync(headPath)) {
+    try {
+      const headText = readFileSync(headPath, 'utf8').trim()
+      const refMatch = /^ref:\s*(.+)$/i.exec(headText)
+      if (refMatch) {
+        const refName = refMatch[1].trim()
+        if (refName.startsWith('refs/heads/')) {
+          branch = refName.slice('refs/heads/'.length)
+        }
+        headCommit = resolveGitRefCommit(repo.gitDir, repo.commonDir, refName)
+      } else if (FULL_COMMIT_RE.test(headText)) {
+        headCommit = headText.toLowerCase()
+      }
+    } catch {
+      // ignore unreadable HEAD
+    }
+  }
+
+  return {
+    repoRoot: repo.repoRoot,
+    originUrl,
+    branch,
+    headCommit,
+    subpath: repo.subpath,
+  }
+}
+
+/**
+ * Extract the `origin` remote URL from a local `.git/config` file without spawning git.
+ * Walks up to `maxDepth` parent directories so monorepo subdirectories still resolve.
+ *
+ * @param {string} dir
+ * @param {number} [maxDepth=5]
+ * @returns {string | null}
+ */
+export function readGitOriginUrl(dir, maxDepth = 5) {
+  return readLocalGitInfo(dir, maxDepth)?.originUrl ?? null
+}
+
+/**
+ * Check whether `commitSha` is already an ancestor of local `HEAD` (purely local, no network).
+ * Returns `true` only when `git merge-base --is-ancestor` succeeds (exit code 0); returns
+ * `false` when the commit is missing locally, not an ancestor, or git is unavailable.
+ *
+ * @param {string} dir
+ * @param {string} commitSha
+ * @param {{
+ *   timeoutMs?: number,
+ *   execFileImpl?: (file: string, args: readonly string[], options: any) => Promise<{ stdout: string, stderr: string }>,
+ * }} [options]
+ * @returns {Promise<boolean>}
+ */
+export async function isLocalGitCommitAncestor(dir, commitSha, options = {}) {
+  if (typeof commitSha !== 'string' || !FULL_COMMIT_RE.test(commitSha.trim())) return false
+  const repo = locateLocalGitRepo(dir)
+  if (!repo) return false
+  const runExec = typeof options.execFileImpl === 'function' ? options.execFileImpl : execFileAsync
+  const timeoutMs = typeof options.timeoutMs === 'number' && options.timeoutMs > 0 ? options.timeoutMs : 5000
+  try {
+    await runExec('git', ['-C', repo.repoRoot, 'merge-base', '--is-ancestor', commitSha.trim().toLowerCase(), 'HEAD'], {
+      timeout: timeoutMs,
+      windowsHide: true,
+      env: { ...process.env, GIT_TERMINAL_PROMPT: '0', LC_ALL: 'C' },
+    })
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Safely fast-forward a locally linked Git checkout from its `origin` remote.
+ * Refuses to run when the working tree has uncommitted changes, HEAD is detached,
+ * or local commits cannot be fast-forwarded cleanly.
+ *
+ * @param {string} dir
+ * @param {{
+ *   timeoutMs?: number,
+ *   execFileImpl?: (file: string, args: readonly string[], options: any) => Promise<{ stdout: string, stderr: string }>,
+ * }} [options]
+ * @returns {Promise<{
+ *   ok: boolean,
+ *   code: 'updated' | 'up-to-date' | 'not-git-repo' | 'dirty-worktree' | 'detached-head' | 'diverged' | 'git-failed',
+ *   branch: string | null,
+ *   beforeCommit: string | null,
+ *   afterCommit: string | null,
+ *   reason: string | null,
+ * }>}
+ */
+export async function pullLocalGitRepo(dir, options = {}) {
+  const runExec = typeof options.execFileImpl === 'function' ? options.execFileImpl : execFileAsync
+  const timeoutMs = typeof options.timeoutMs === 'number' && options.timeoutMs > 0 ? options.timeoutMs : 30000
+
+  const repo = locateLocalGitRepo(dir)
+  if (!repo) {
+    return { ok: false, code: 'not-git-repo', branch: null, beforeCommit: null, afterCommit: null, reason: 'Local directory is not a Git repository' }
+  }
+
+  const runGit = async (args) => {
+    const res = await runExec('git', ['-C', repo.repoRoot, ...args], {
+      timeout: timeoutMs,
+      windowsHide: true,
+      env: { ...process.env, GIT_TERMINAL_PROMPT: '0', LC_ALL: 'C' },
+    })
+    return {
+      stdout: typeof res?.stdout === 'string' ? res.stdout : String(res?.stdout ?? ''),
+      stderr: typeof res?.stderr === 'string' ? res.stderr : String(res?.stderr ?? ''),
+    }
+  }
+
+  try {
+    const branchRes = await runGit(['rev-parse', '--abbrev-ref', 'HEAD'])
+    const branch = branchRes.stdout.trim()
+    if (!branch || branch === 'HEAD') {
+      return { ok: false, code: 'detached-head', branch: null, beforeCommit: null, afterCommit: null, reason: 'Repository is in detached HEAD state' }
+    }
+
+    const statusRes = await runGit(['status', '--porcelain'])
+    if (statusRes.stdout.trim().length > 0) {
+      return {
+        ok: false,
+        code: 'dirty-worktree',
+        branch,
+        beforeCommit: null,
+        afterCommit: null,
+        reason: 'Working tree has uncommitted local changes; commit or stash them before pulling',
+      }
+    }
+
+    const beforeRes = await runGit(['rev-parse', 'HEAD'])
+    const beforeCommit = FULL_COMMIT_RE.test(beforeRes.stdout.trim()) ? beforeRes.stdout.trim().toLowerCase() : null
+
+    let remoteName = 'origin'
+    let upstreamRef = `refs/remotes/origin/${branch}`
+    try {
+      const upRes = await runGit(['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}'])
+      const candidate = upRes.stdout.trim()
+      if (candidate) {
+        upstreamRef = candidate
+        const remoteMatch = /^refs\/remotes\/([^/]+)\//.exec(candidate)
+        if (remoteMatch && remoteMatch[1]) {
+          remoteName = remoteMatch[1]
+        }
+      }
+    } catch {
+      // Fall back to `refs/remotes/origin/<branch>` when no upstream tracking ref is configured.
+    }
+    await runGit(['fetch', remoteName, '--tags'])
+    try {
+      await runGit(['merge', '--ff-only', upstreamRef])
+    } catch (mergeErr) {
+      const detail = [mergeErr?.stderr, mergeErr?.stdout, mergeErr?.message]
+        .filter(v => typeof v === 'string' && v.trim())
+        .join('\n')
+        .trim()
+      const isDiverged = /not possible to fast-forward|diverging|cannot fast-forward/i.test(detail)
+      return {
+        ok: false,
+        code: isDiverged ? 'diverged' : 'git-failed',
+        branch,
+        beforeCommit,
+        afterCommit: beforeCommit,
+        reason: detail || 'Fast-forward merge failed',
+      }
+    }
+
+    const afterRes = await runGit(['rev-parse', 'HEAD'])
+    const afterCommit = FULL_COMMIT_RE.test(afterRes.stdout.trim()) ? afterRes.stdout.trim().toLowerCase() : beforeCommit
+    const updated = Boolean(beforeCommit && afterCommit && beforeCommit !== afterCommit)
+    return {
+      ok: true,
+      code: updated ? 'updated' : 'up-to-date',
+      branch,
+      beforeCommit,
+      afterCommit,
+      reason: null,
+    }
+  } catch (error) {
+    const detail = [error?.stderr, error?.stdout, error instanceof Error ? error.message : String(error)]
+      .filter(v => typeof v === 'string' && v.trim())
+      .join('\n')
+      .trim()
+    return {
+      ok: false,
+      code: 'git-failed',
+      branch: null,
+      beforeCommit: null,
+      afterCommit: null,
+      reason: detail || 'git command failed',
+    }
+  }
 }
 
 /**
@@ -948,17 +1258,24 @@ export function buildPluginSourcesReport(bundles, options = {}) {
       : (profileDir ? join(profileDir, 'node_modules', ...bundle.name.split('/')) : null)
 
     const { repositoryUrl, homepage } = pkgDir ? readPackageLinks(pkgDir) : { repositoryUrl: null, homepage: null }
-    const gitOriginUrl = localPath ? readGitOriginUrl(localPath) : null
+    const localGit = localPath ? readLocalGitInfo(localPath) : null
+    const gitOriginUrl = localGit?.originUrl ?? null
 
-    const sourceGitHub = installMethod === 'git' ? parseGitHubRef(sourceSpec) : null
+    const localOriginGitHub = installMethod === 'local' ? parseGitHubRef(gitOriginUrl) : null
+    const sourceGitHub = installMethod === 'git'
+      ? parseGitHubRef(sourceSpec)
+      : localOriginGitHub
     const github =
-      parseGitHubRef(gitOriginUrl)
-      ?? sourceGitHub
+      sourceGitHub
       ?? parseGitHubRef(repositoryUrl)
       ?? parseGitHubRef(homepage)
 
     const gitFrag = installMethod === 'git' ? parseGitSpecFragment(sourceSpec) : { ref: null, commit: null, subpath: null }
-    const gitCommit = gitFrag.commit ?? (installMethod === 'git' ? (lockedCommits.get(bundle.name) ?? null) : null)
+    const gitRef = installMethod === 'git' ? gitFrag.ref : (localGit?.branch ?? null)
+    const gitCommit = installMethod === 'git'
+      ? (gitFrag.commit ?? (lockedCommits.get(bundle.name) ?? null))
+      : (localGit?.headCommit ?? null)
+    const gitSubpath = installMethod === 'git' ? gitFrag.subpath : (localGit?.subpath ?? null)
 
     const updateMode = bundle.update === 'registry' || bundle.update === 'git' ? bundle.update : null
     const officialUpdateTarget = resolveOfficialUpdateTarget(bundle)
@@ -992,9 +1309,9 @@ export function buildPluginSourcesReport(bundles, options = {}) {
       localChanged,
       canCheckGitHub: Boolean(sourceGitHub),
       sourceGitHub,
-      gitRef: gitFrag.ref,
+      gitRef,
       gitCommit,
-      gitSubpath: gitFrag.subpath,
+      gitSubpath,
       errorCode: bundle.error?.code ?? null,
       meta: bundle.meta ?? null,
       description: bundle.description ?? null,
