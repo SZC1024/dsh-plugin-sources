@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-plugin-sources",
-  "version": "1.4.0",
+  "version": "1.4.1",
   "private": true,
   "description": "Adds a Sources tab and detail badges on the Plugins page to distinguish local plugins, your own GitHub repositories, public packages, and official DSH bundles at a glance.",
   "type": "module",
@@ -10,7 +10,7 @@
   },
   "homepage": "https://github.com/SZC1024/dsh-plugin-sources#readme",
   "engines": {
-    "dsh": ">=0.3.0-rc.2 <0.4.0-0"
+    "dsh": ">=0.3.0-rc.1 <0.4.0-0"
   },
   "exports": {
     ".": "./index.js",

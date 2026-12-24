@@ -26,12 +26,12 @@ github:SZC1024/dsh-plugin-sources
 Pin a tag or full commit to keep reinstalls reproducible:
 
 ```
-github:SZC1024/dsh-plugin-sources#v1.4.0
+github:SZC1024/dsh-plugin-sources#v1.4.1
 ```
 
 From a local checkout, enter the absolute directory path. The installed copy is a link, so later edits take effect when the plugin reloads.
 
-Requires DSH `>=0.3.0-rc.2 <0.4.0-0` (`engines.dsh`); installation on another version is refused until that range is widened.
+Requires DSH `>=0.3.0-rc.1 <0.4.0-0` (`engines.dsh`); installation on another version is refused until that range is widened.
 
 ## Configuration
 

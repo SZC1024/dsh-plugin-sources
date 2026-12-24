@@ -710,7 +710,7 @@ test('apply registers list, check-github, and own-owners routes and rejects inva
 test('manifest, locales, patch, client bundle, and icon satisfy DSH packaging constraints', () => {
   const pkg = JSON.parse(readFileSync(join(pkgDir, 'package.json'), 'utf8'))
   assert.equal(pkg.name, '@local/dsh-plugin-sources')
-  assert.equal(pkg.engines?.dsh, '>=0.3.0-rc.2 <0.4.0-0')
+  assert.equal(pkg.engines?.dsh, '>=0.3.0-rc.1 <0.4.0-0')
   assert.equal(pkg.dsh?.bundle?.patch, './cordis.patch.yml')
   assert.equal(pkg.dsh?.client?.platform, 'web')
   assert.ok(pkg.dsh?.client?.inject.includes('@deepseek-ai/dsh-api-remotes'))
