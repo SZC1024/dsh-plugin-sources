@@ -5,25 +5,41 @@ import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
+  annotateDiscoveredPlugins,
   buildPluginSourcesReport,
   checkGitHubUpdate,
   classifyPluginSource,
   compareSemver,
   computeLocalDirFingerprint,
+  decodeHtmlEntities,
   detectInstallMethod,
+  discoverGitHubOwnerPlugins,
   extractLocalPath,
+  listGitHubOwnerRepos,
+  parseGitHubOrgReposHtml,
   parseGitHubRef,
+  parseGitHubUserReposHtml,
   parseGitSpecFragment,
   parseGitUploadPackRefs,
   parseOwnersInput,
   parseSemver,
+  probeGitHubRepoBundle,
   readGitOriginUrl,
   readLockedGitCommits,
   resolveOfficialUpdateTarget,
   sanitizeSpec,
   summarizeVersionList,
 } from './sources.js'
-import { API_PATH, CHECK_GITHUB_PATH, OWN_OWNERS_PATH, apply, inject, name } from './index.js'
+import {
+  API_PATH,
+  CHECK_GITHUB_PATH,
+  DISCOVER_GITHUB_PATH,
+  OWN_OWNERS_PATH,
+  apply,
+  clearDiscoveryCache,
+  inject,
+  name,
+} from './index.js'
 
 const pkgDir = dirname(fileURLToPath(import.meta.url))
 
@@ -479,6 +495,10 @@ test('apply registers list, check-github, and own-owners routes and rejects inva
   assert.deepEqual((await saveOk.json()).ownOwners, ['SZC1024', 'other-org'])
   assert.deepEqual(savedConfig, { ownOwners: ['SZC1024', 'other-org'] })
 
+  // Immediate /list read reflects newly saved ownOwners before fiber restart
+  const listAfterSave = await (await routes.get(API_PATH).fetch(new Request('http://localhost' + API_PATH))).json()
+  assert.deepEqual(listAfterSave.configuredOwners, ['SZC1024', 'other-org'])
+
   // Invalid username must return 400 and NOT overwrite savedConfig
   const saveBad = await routes.get(OWN_OWNERS_PATH).fetch(new Request('http://localhost' + OWN_OWNERS_PATH, {
     method: 'POST',
@@ -569,4 +589,325 @@ test('computeLocalDirFingerprint detects disk changes for local plugins and clea
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
+})
+
+test('decodeHtmlEntities decodes named and numeric entities and strips HTML tags', () => {
+  assert.equal(decodeHtmlEntities('A &amp; B &lt;3&gt; &quot;hi&quot; &#39;ok&#x21; <b>bold</b>'), 'A & B <3> "hi" \'ok! bold')
+})
+
+test('parseGitHubUserReposHtml extracts source, fork, archived repos, description, and next page link', () => {
+  const html = `
+    <div id="user-repositories-list"><ul>
+      <li class="col-12 public source" itemprop="owns">
+        <h3><a href="/SZC1024/dsh-read-cap" itemprop="name codeRepository">dsh-read-cap</a></h3>
+        <p itemprop="description">Cap &amp; limit read output</p>
+        <relative-time datetime="2026-12-10T01:02:03Z"></relative-time>
+      </li>
+      <li class="col-12 public fork archived" itemprop="owns">
+        <h3><a href="/SZC1024/old-fork" itemprop="name codeRepository">old-fork</a></h3>
+        <span>Forked from <a href="/other/repo">other/repo</a></span>
+      </li>
+    </ul>
+    <a class="next_page" rel="next" href="/SZC1024?page=2&amp;tab=repositories">Next</a>
+    </div>
+  `
+  const parsed = parseGitHubUserReposHtml(html, 'szc1024')
+  assert.equal(parsed.recognizedPage, true)
+  assert.equal(parsed.isOrgHint, false)
+  assert.equal(parsed.nextPageUrl, 'https://github.com/SZC1024?page=2&tab=repositories')
+  assert.equal(parsed.repos.length, 2)
+  assert.deepEqual(parsed.repos[0], {
+    owner: 'SZC1024',
+    repo: 'dsh-read-cap',
+    slug: 'SZC1024/dsh-read-cap',
+    url: 'https://github.com/SZC1024/dsh-read-cap',
+    description: 'Cap & limit read output',
+    isFork: false,
+    isArchived: false,
+    updatedAt: '2026-12-10T01:02:03Z',
+  })
+  assert.equal(parsed.repos[1].isFork, true)
+  assert.equal(parsed.repos[1].isArchived, true)
+})
+
+test('parseGitHubOrgReposHtml parses embeddedData orgReposPageRoute payload', () => {
+  const embedded = JSON.stringify({
+    payload: {
+      orgReposPageRoute: {
+        pageCount: 2,
+        repositories: [
+          {
+            name: 'dsh-demo',
+            owner: 'my-org',
+            description: 'Org DSH bundle',
+            isFork: false,
+            type: 'Public',
+            lastUpdated: { timestamp: '2026-12-12T00:00:00Z' },
+          },
+          {
+            name: 'old-tool',
+            owner: 'my-org',
+            description: null,
+            isFork: true,
+            type: 'Public archive',
+          },
+        ],
+      },
+    },
+  })
+  const html = `<html><script type="application/json" data-target="react-app.embeddedData">${embedded}</script></html>`
+  const parsed = parseGitHubOrgReposHtml(html, 'my-org')
+  assert.equal(parsed.recognizedPage, true)
+  assert.equal(parsed.pageCount, 2)
+  assert.equal(parsed.repos.length, 2)
+  assert.equal(parsed.repos[0].slug, 'my-org/dsh-demo')
+  assert.equal(parsed.repos[1].isFork, true)
+  assert.equal(parsed.repos[1].isArchived, true)
+})
+
+test('listGitHubOwnerRepos handles pagination, org redirect, 404, and REST API rate-limit fallback', async () => {
+  const page1Html = `
+    <div id="user-repositories-list">
+      <li class="public source" itemprop="owns">
+        <a href="/alice/dsh-one" itemprop="name codeRepository">dsh-one</a>
+      </li>
+      <a class="next_page" rel="next" href="/alice?page=2&amp;tab=repositories">Next</a>
+    </div>
+  `
+  const page2Html = `
+    <div id="user-repositories-list">
+      <li class="public source" itemprop="owns">
+        <a href="/alice/dsh-two" itemprop="name codeRepository">dsh-two</a>
+      </li>
+    </div>
+  `
+  const paged = await listGitHubOwnerRepos('alice', {
+    fetchImpl: async (url) => {
+      const u = String(url)
+      if (u.includes('page=2')) return new Response(page2Html, { status: 200 })
+      return new Response(page1Html, { status: 200 })
+    },
+  })
+  assert.equal(paged.ok, true)
+  assert.deepEqual(paged.repos.map(r => r.slug), ['alice/dsh-one', 'alice/dsh-two'])
+
+  // Account not found returns 404 immediately without API fallback
+  let calls = 0
+  const notFound = await listGitHubOwnerRepos('no-such-user-xyz', {
+    fetchImpl: async () => {
+      calls += 1
+      return new Response('Not Found', { status: 404 })
+    },
+  })
+  assert.equal(notFound.ok, false)
+  assert.equal(notFound.notFound, true)
+  assert.equal(calls, 1)
+
+  // HTML failure falls back to REST API and reports rate limit cleanly
+  const rateLimited = await listGitHubOwnerRepos('bob', {
+    fetchImpl: async (url) => {
+      if (String(url).startsWith('https://api.github.com/')) {
+        return new Response('rate limit', { status: 403 })
+      }
+      return new Response('gateway error', { status: 502 })
+    },
+  })
+  assert.equal(rateLimited.ok, false)
+  assert.match(rateLimited.reason, /rate limit/i)
+})
+
+test('probeGitHubRepoBundle validates dsh.bundle.patch, loads localized meta and safe SVG icon, and rejects unsafe SVG', async () => {
+  const validSvg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 36 36"><circle cx="18" cy="18" r="10"/></svg>'
+  const unsafeSvg = '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>'
+
+  const validBundle = await probeGitHubRepoBundle(
+    { owner: 'SZC1024', repo: 'dsh-demo', slug: 'SZC1024/dsh-demo', url: 'https://github.com/SZC1024/dsh-demo', isFork: false, isArchived: false },
+    {
+      fetchImpl: async (url) => {
+        const u = String(url)
+        if (u.endsWith('/package.json')) {
+          return new Response(JSON.stringify({
+            name: '@local/dsh-demo',
+            version: '1.2.3',
+            description: 'Fallback desc',
+            engines: { dsh: '>=0.3.0-rc.2 <0.4.0-0' },
+            exports: { './locale/*.json': './locale/*.json', './icon': './icon.svg' },
+            dsh: { bundle: { patch: './cordis.patch.yml' } },
+          }), { status: 200 })
+        }
+        if (u.endsWith('/locale/zh.json')) {
+          return new Response(JSON.stringify({ meta: { title: '演示插件', description: '中文简介' } }), { status: 200 })
+        }
+        if (u.endsWith('/locale/en.json')) {
+          return new Response(JSON.stringify({ meta: { title: 'Demo plugin', description: 'English desc' } }), { status: 200 })
+        }
+        if (u.endsWith('/icon.svg')) {
+          return new Response(validSvg, { status: 200 })
+        }
+        return new Response('Not Found', { status: 404 })
+      },
+    },
+  )
+  assert.ok(validBundle)
+  assert.equal(validBundle.packageName, '@local/dsh-demo')
+  assert.equal(validBundle.version, '1.2.3')
+  assert.equal(validBundle.installSpec, 'github:SZC1024/dsh-demo')
+  assert.equal(validBundle.enginesDsh, '>=0.3.0-rc.2 <0.4.0-0')
+  assert.deepEqual(validBundle.meta?.title, { en: 'Demo plugin', zh: '演示插件' })
+  assert.deepEqual(validBundle.meta?.description, { en: 'English desc', zh: '中文简介' })
+  assert.match(validBundle.meta?.icon ?? '', /^data:image\/svg\+xml;base64,/)
+
+  // Non-DSH package without dsh.bundle.patch is ignored
+  const nonDsh = await probeGitHubRepoBundle(
+    { owner: 'SZC1024', repo: 'plain-js', slug: 'SZC1024/plain-js', url: 'https://github.com/SZC1024/plain-js' },
+    {
+      fetchImpl: async () => new Response(JSON.stringify({ name: 'plain-js', version: '1.0.0' }), { status: 200 }),
+    },
+  )
+  assert.equal(nonDsh, null)
+
+  // Unsafe SVG icon is dropped while preserving bundle metadata
+  const unsafeIconBundle = await probeGitHubRepoBundle(
+    { owner: 'SZC1024', repo: 'dsh-xss', slug: 'SZC1024/dsh-xss', url: 'https://github.com/SZC1024/dsh-xss' },
+    {
+      fetchImpl: async (url) => {
+        const u = String(url)
+        if (u.endsWith('/package.json')) {
+          return new Response(JSON.stringify({
+            name: '@local/dsh-xss',
+            version: '1.0.0',
+            icon: './icon.svg',
+            dsh: { bundle: { patch: './cordis.patch.yml' } },
+          }), { status: 200 })
+        }
+        if (u.endsWith('/icon.svg')) return new Response(unsafeSvg, { status: 200 })
+        return new Response('Not Found', { status: 404 })
+      },
+    },
+  )
+  assert.ok(unsafeIconBundle)
+  assert.equal(unsafeIconBundle.meta?.icon, undefined)
+})
+
+test('discoverGitHubOwnerPlugins prioritizes DSH repos, tolerates partial owner errors, and annotateDiscoveredPlugins matches live installs', async () => {
+  const goodHtml = `
+    <div id="user-repositories-list">
+      <li class="public source" itemprop="owns"><a href="/SZC1024/random-app" itemprop="name codeRepository">random-app</a></li>
+      <li class="public source" itemprop="owns"><a href="/SZC1024/dsh-alpha" itemprop="name codeRepository">dsh-alpha</a></li>
+      <li class="public source" itemprop="owns"><a href="/SZC1024/dsh-beta" itemprop="name codeRepository">dsh-beta</a></li>
+    </div>
+  `
+  const res = await discoverGitHubOwnerPlugins(['SZC1024', 'missing-owner'], {
+    maxReposPerOwner: 2,
+    fetchImpl: async (url) => {
+      const u = String(url)
+      if (u.includes('github.com/SZC1024')) return new Response(goodHtml, { status: 200 })
+      if (u.includes('github.com/missing-owner')) return new Response('Not Found', { status: 404 })
+      if (u.includes('/SZC1024/dsh-alpha/HEAD/package.json')) {
+        return new Response(JSON.stringify({ name: '@local/dsh-alpha', version: '1.0.0', dsh: { bundle: { patch: './cordis.patch.yml' } } }), { status: 200 })
+      }
+      if (u.includes('/SZC1024/dsh-beta/HEAD/package.json')) {
+        return new Response(JSON.stringify({ name: '@local/dsh-beta', version: '2.0.0', dsh: { bundle: { patch: './cordis.patch.yml' } } }), { status: 200 })
+      }
+      return new Response('Not Found', { status: 404 })
+    },
+  })
+  // Even with maxReposPerOwner=2 across 3 repos, both `dsh-*` repos were prioritized ahead of `random-app`
+  assert.equal(res.truncated, true)
+  assert.equal(res.scannedRepos, 2)
+  assert.equal(res.ownerErrors.length, 1)
+  assert.equal(res.ownerErrors[0].owner, 'missing-owner')
+  assert.deepEqual(res.plugins.map(p => p.packageName), ['@local/dsh-alpha', '@local/dsh-beta'])
+
+  const annotated = annotateDiscoveredPlugins(
+    res.plugins,
+    [{ name: '@local/dsh-alpha', installed: true, enabled: false, version: '1.0.0', source: 'github:SZC1024/dsh-alpha' }],
+    [],
+  )
+  assert.equal(annotated[0].installed, true)
+  assert.equal(annotated[0].enabled, false)
+  assert.equal(annotated[0].installedName, '@local/dsh-alpha')
+  assert.equal(annotated[1].installed, false)
+})
+
+test('Host discover endpoint caches scan results, supports force=1, and re-annotates against live bundles', async () => {
+  clearDiscoveryCache()
+  const routes = new Map()
+  let discoverCalls = 0
+  let liveBundles = []
+
+  const mockScope = {
+    connection: {
+      fetch: {
+        register(route) {
+          routes.set(route.path, route)
+          return () => {}
+        },
+      },
+    },
+    effect(fn) { return fn() },
+  }
+  const mockCtx = {
+    fiber: { entry: { id: 'include:plugin-sources' } },
+    get() { return undefined },
+    pluginManager: {
+      async listBundles() { return liveBundles },
+    },
+    on() { return () => {} },
+    inject(_deps, cb) { cb(mockScope) },
+  }
+
+  apply(mockCtx, {
+    ownOwners: ['SZC1024'],
+    _discoverImpl: async (owners) => {
+      discoverCalls += 1
+      return {
+        scannedAt: '2026-12-24T00:00:00.000Z',
+        owners,
+        scannedRepos: 4,
+        totalRepos: 4,
+        truncated: false,
+        ownerErrors: [],
+        plugins: [
+          {
+            packageName: '@local/dsh-read-cap',
+            version: '1.0.0',
+            description: 'Read cap',
+            enginesDsh: '>=0.3.0-rc.1 <0.4.0-0',
+            meta: null,
+            owner: 'SZC1024',
+            repo: 'dsh-read-cap',
+            slug: 'SZC1024/dsh-read-cap',
+            url: 'https://github.com/SZC1024/dsh-read-cap',
+            installSpec: 'github:SZC1024/dsh-read-cap',
+            isFork: false,
+            isArchived: false,
+            updatedAt: null,
+          },
+        ],
+      }
+    },
+  })
+
+  assert.ok(routes.has(DISCOVER_GITHUB_PATH))
+
+  // First request runs discovery
+  const r1 = await (await routes.get(DISCOVER_GITHUB_PATH).fetch(new Request('http://localhost' + DISCOVER_GITHUB_PATH))).json()
+  assert.equal(discoverCalls, 1)
+  assert.equal(r1.cached, false)
+  assert.equal(r1.plugins[0].installed, false)
+
+  // After bundle installs, second cached request still reflects live installed=true without re-scraping GitHub
+  liveBundles = [{ name: '@local/dsh-read-cap', installed: true, enabled: true, version: '1.0.0', source: 'github:SZC1024/dsh-read-cap' }]
+  const r2 = await (await routes.get(DISCOVER_GITHUB_PATH).fetch(new Request('http://localhost' + DISCOVER_GITHUB_PATH))).json()
+  assert.equal(discoverCalls, 1)
+  assert.equal(r2.cached, true)
+  assert.equal(r2.plugins[0].installed, true)
+  assert.equal(r2.plugins[0].enabled, true)
+
+  // force=1 bypasses cache
+  const r3 = await (await routes.get(DISCOVER_GITHUB_PATH).fetch(new Request('http://localhost' + DISCOVER_GITHUB_PATH + '?force=1'))).json()
+  assert.equal(discoverCalls, 2)
+  assert.equal(r3.cached, false)
+  clearDiscoveryCache()
 })

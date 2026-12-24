@@ -9,6 +9,7 @@ window.__ModuleLoader__.load({
     const NS = 'pluginSources';
     const API_LIST_ROUTE = 'api/plugin-sources/v1/list';
     const API_CHECK_GH_ROUTE = 'api/plugin-sources/v1/check-github';
+    const API_DISCOVER_GH_ROUTE = 'api/plugin-sources/v1/discover';
     const API_OWN_OWNERS_ROUTE = 'api/plugin-sources/v1/own-owners';
 
     const DICT = {
@@ -17,12 +18,18 @@ window.__ModuleLoader__.load({
         filterGroupLabel: '按来源筛选插件',
         summaryAll: '全部 ({count})',
         filterUpdates: '可更新 ({count})',
+        filterDiscover: '可安装 ({count})',
         catMine: '我的仓库',
+        catDiscoverAvailable: '账号可安装',
+        catDiscoverInstalled: '账号中已安装',
         catLocal: '仅本地',
         catPublic: '公开社区',
         catOfficial: '官方插件',
         badgeMineLocal: '本地 · 我的仓库',
         badgeMineGit: 'GitHub · 我的仓库',
+        badgeDiscovered: '账号发现',
+        badgeFork: 'Fork',
+        badgeArchived: '已归档',
         badgeLocal: '仅本地目录',
         badgePublicNpm: '公开 npm',
         badgePublicGit: '公开 GitHub',
@@ -42,6 +49,7 @@ window.__ModuleLoader__.load({
         methodTarball: '压缩包',
         stateEnabled: '已启用',
         stateDisabled: '已停用',
+        stateNotInstalled: '未安装',
         checkUpdates: '检查更新',
         checkingProgress: '检查中 {current}/{total}',
         refreshing: '刷新中…',
@@ -52,7 +60,7 @@ window.__ModuleLoader__.load({
         emptyAll: '当前没有通过用户安装的插件。',
         emptyCategory: '该分类下没有插件。',
         emptyUpdates: '所有支持检查的 npm / GitHub / 官方插件均已是最新。',
-        emptyMineHint: '暂无匹配插件；点击上方「设置账号」填入你的 GitHub 用户名即可自动归类。',
+        emptyMineHint: '暂无匹配插件；点击上方「设置账号」填入你的 GitHub 用户名，即可自动归类并发现账号下的所有公开 DSH 插件。',
         copyInstall: '复制安装标识',
         copyNewSpec: '复制新版标识',
         copyInstallAria: '复制 {name} 的安装标识',
@@ -86,7 +94,7 @@ window.__ModuleLoader__.load({
         openDetailsBtn: '打开详情页',
         ownOwnersHint: '我的 GitHub 账号：{owners}',
         ownOwnersAutoHint: '我的 GitHub 账号：{owners}（自动识别）',
-        ownOwnersUnset: '未设置个人 GitHub 账号',
+        ownOwnersUnset: '未设置个人 GitHub 账号（设置后自动发现账号下的 DSH 插件）',
         editOwnersBtn: '设置账号',
         ownersInputLabel: '个人 GitHub 用户名（多个用逗号分隔，留空恢复自动识别）',
         ownersPlaceholder: '例如 SZC1024（留空恢复自动识别）',
@@ -100,18 +108,56 @@ window.__ModuleLoader__.load({
         sourcePathLabel: '本地目录：',
         repoLabel: '仓库：',
         specLabel: '安装方式：',
+        pkgNameLabel: '包名：',
+        enginesLabel: 'DSH 要求：',
+        installBtn: '安装',
+        installBtnAria: '安装 {name}',
+        installingBtn: '安装中…',
+        installDone: '已安装并启用',
+        installRestart: '已安装，重启 DSH 后生效',
+        installFailed: '安装失败：{reason}',
+        enableBtn: '启用',
+        enableBtnAria: '启用 {name}',
+        openDetailsAria: '打开 {name} 的详情页',
+        enablingBtn: '启用中…',
+        enableDone: '已启用',
+        enableRestart: '已启用，重启 DSH 后生效',
+        enableOverridden: '已启用，但当前被更高优先级配置覆盖',
+        enableFailed: '启用失败：{reason}',
+        discoverScanningShort: '正在扫描账号仓库…',
+        discoverScanningAria: '正在扫描 GitHub 账号下的 DSH 插件',
+        discoverScanningDetail: '正在扫描 {owners} 的公开仓库，查找可安装的 DSH 插件…',
+        discoverSummaryAvail: '发现 {total} 个插件（{available} 个可安装）',
+        discoverSummaryAllInstalled: '已发现 {total} 个插件，均已安装',
+        discoverSummaryNone: '未发现公开 DSH 插件',
+        discoverSummaryError: '仓库扫描失败',
+        discoverSummaryPartialError: '发现 {total} 个插件（部分账号扫描失败）',
+        discoverRescanBtn: '重新扫描',
+        discoverRetryBtn: '重试扫描',
+        discoverAllInstalledHint: '已在 {owners} 的公开仓库中发现 {total} 个 DSH 插件，均已安装。',
+        discoverNoPluginsHint: '在 {owners} 的公开仓库中未发现声明 dsh.bundle.patch 的 DSH 插件。',
+        discoverUnsetHint: '填写你的 GitHub 账号后，将自动发现账号下的所有公开 DSH 插件，点击即可直接安装。',
+        discoverTruncatedNote: '仓库数量较多，已优先扫描前 {scanned} / {total} 个仓库。',
+        discoverOwnerError: '扫描 {owner} 失败：{reason}',
+        discoverFatalError: '无法扫描 GitHub 账号仓库：{reason}',
       },
       en: {
         tabLabel: 'Sources',
         filterGroupLabel: 'Filter plugins by source',
         summaryAll: 'All ({count})',
         filterUpdates: 'Updates ({count})',
+        filterDiscover: 'Available ({count})',
         catMine: 'My repos',
+        catDiscoverAvailable: 'Available from my account',
+        catDiscoverInstalled: 'Already installed from my account',
         catLocal: 'Local only',
         catPublic: 'Public community',
         catOfficial: 'Official',
         badgeMineLocal: 'Local · My repo',
         badgeMineGit: 'GitHub · My repo',
+        badgeDiscovered: 'Account repo',
+        badgeFork: 'Fork',
+        badgeArchived: 'Archived',
         badgeLocal: 'Local only',
         badgePublicNpm: 'Public npm',
         badgePublicGit: 'Public GitHub',
@@ -131,6 +177,7 @@ window.__ModuleLoader__.load({
         methodTarball: 'Tarball',
         stateEnabled: 'Enabled',
         stateDisabled: 'Disabled',
+        stateNotInstalled: 'Not installed',
         checkUpdates: 'Check updates',
         checkingProgress: 'Checking {current}/{total}',
         refreshing: 'Refreshing…',
@@ -141,7 +188,7 @@ window.__ModuleLoader__.load({
         emptyAll: 'No user-installed plugins in this profile.',
         emptyCategory: 'No plugins in this category.',
         emptyUpdates: 'All checkable npm / GitHub / official plugins are up to date.',
-        emptyMineHint: 'No matching plugins yet; click "Set owners" above to mark your GitHub handle(s).',
+        emptyMineHint: 'No matching plugins yet; click "Set owners" above to categorize and auto-discover public DSH plugins on your GitHub account.',
         copyInstall: 'Copy install spec',
         copyNewSpec: 'Copy new spec',
         copyInstallAria: 'Copy install spec for {name}',
@@ -175,7 +222,7 @@ window.__ModuleLoader__.load({
         openDetailsBtn: 'Open details',
         ownOwnersHint: 'My GitHub owner(s): {owners}',
         ownOwnersAutoHint: 'My GitHub owner(s): {owners} (auto)',
-        ownOwnersUnset: 'No personal GitHub owner set',
+        ownOwnersUnset: 'No personal GitHub owner set (set yours to auto-discover your DSH plugins)',
         editOwnersBtn: 'Set owners',
         ownersInputLabel: 'Personal GitHub usernames (comma-separated, leave blank for auto-detect)',
         ownersPlaceholder: 'e.g. SZC1024 (blank = auto)',
@@ -189,6 +236,38 @@ window.__ModuleLoader__.load({
         sourcePathLabel: 'Local path: ',
         repoLabel: 'Repo: ',
         specLabel: 'Installed via: ',
+        pkgNameLabel: 'Package: ',
+        enginesLabel: 'DSH engine: ',
+        installBtn: 'Install',
+        installBtnAria: 'Install {name}',
+        installingBtn: 'Installing…',
+        installDone: 'Installed and enabled',
+        installRestart: 'Installed; restart DSH to apply',
+        installFailed: 'Install failed: {reason}',
+        enableBtn: 'Enable',
+        enableBtnAria: 'Enable {name}',
+        openDetailsAria: 'Open details for {name}',
+        enablingBtn: 'Enabling…',
+        enableDone: 'Enabled',
+        enableRestart: 'Enabled; restart DSH to apply',
+        enableOverridden: 'Enabled, but overridden by a higher-priority layer',
+        enableFailed: 'Enable failed: {reason}',
+        discoverScanningShort: 'Scanning account repos…',
+        discoverScanningAria: 'Scanning GitHub account repositories for DSH plugins',
+        discoverScanningDetail: 'Scanning public repositories under {owners} for DSH plugins…',
+        discoverSummaryAvail: '{total} plugin(s) found ({available} available)',
+        discoverSummaryAllInstalled: '{total} plugin(s) found, all installed',
+        discoverSummaryNone: 'No public DSH plugins found',
+        discoverSummaryError: 'Repo scan failed',
+        discoverSummaryPartialError: '{total} plugin(s) found (some owners failed)',
+        discoverRescanBtn: 'Rescan',
+        discoverRetryBtn: 'Retry scan',
+        discoverAllInstalledHint: 'Found {total} DSH plugin(s) under {owners}; all are already installed.',
+        discoverNoPluginsHint: 'No public repositories with dsh.bundle.patch were found under {owners}.',
+        discoverUnsetHint: 'Set your GitHub username above to automatically discover public DSH plugins on your account for one-click install.',
+        discoverTruncatedNote: 'Large account: prioritized the first {scanned} of {total} repositories.',
+        discoverOwnerError: 'Could not scan {owner}: {reason}',
+        discoverFatalError: 'Could not scan GitHub account repositories: {reason}',
       },
     };
 
@@ -269,6 +348,7 @@ body[data-ds-dark-theme] .dsh-ps-badge {
 .dsh-ps-dot-public { background: var(--dsw-alias-state-success-primary); }
 .dsh-ps-dot-official { background: var(--dsw-alias-label-secondary); }
 .dsh-ps-dot-updates { background: var(--ps-accent); }
+.dsh-ps-dot-discover { background: var(--ps-accent); }
 
 .dsh-ps-refresh {
   height: 28px;
@@ -350,8 +430,12 @@ body[data-ds-dark-theme] .dsh-ps-badge {
   font-weight: 500;
   cursor: pointer;
 }
+.dsh-ps-link-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
 @media (hover: hover) {
-  .dsh-ps-link-btn:hover {
+  .dsh-ps-link-btn:hover:not(:disabled) {
     text-decoration: underline;
   }
 }
@@ -429,6 +513,9 @@ body[data-ds-dark-theme] .dsh-ps-badge {
 .dsh-ps-card[data-cat='official'] {
   border-left-color: var(--dsw-alias-border-l3, var(--dsw-alias-border-l2));
 }
+.dsh-ps-card[data-cat='discover'] {
+  border-left-color: var(--ps-accent);
+}
 .dsh-ps-card[data-has-update='true'] {
   border-top-color: color-mix(in srgb, var(--ps-accent) 40%, var(--dsw-alias-border-l2));
   border-right-color: color-mix(in srgb, var(--ps-accent) 40%, var(--dsw-alias-border-l2));
@@ -484,6 +571,7 @@ body[data-ds-dark-theme] .dsh-ps-badge {
   font-weight: 600;
   line-height: 20px;
   text-align: left;
+  text-decoration: none;
   overflow-wrap: anywhere;
   cursor: pointer;
 }
@@ -700,6 +788,95 @@ body[data-ds-dark-theme] .dsh-ps-badge {
   align-items: center;
   gap: 8px;
 }
+.dsh-ps-error > span,
+.dsh-ps-warn-box > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.dsh-ps-owners-cluster {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.dsh-ps-ext-icon {
+  margin-left: 3px;
+  font-size: 11px;
+  color: var(--dsw-alias-label-secondary);
+  font-weight: 400;
+}
+.dsh-ps-sep {
+  color: var(--dsw-alias-border-l2);
+  font-size: 12px;
+  user-select: none;
+}
+.dsh-ps-desc {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 18px;
+  color: var(--dsw-alias-label-secondary);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.dsh-ps-progress {
+  position: relative;
+  height: 3px;
+  width: 100%;
+  border-radius: 999px;
+  background: var(--dsw-alias-border-l1, var(--dsw-alias-bg-layer-2));
+  overflow: hidden;
+}
+.dsh-ps-progress-bar {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 36%;
+  border-radius: 999px;
+  background: var(--ps-accent);
+  animation: dsh-ps-indeterminate 1.25s ease-in-out infinite;
+}
+@keyframes dsh-ps-indeterminate {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(380%); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .dsh-ps-progress-bar {
+    width: 100%;
+    opacity: 0.45;
+    animation: none;
+  }
+}
+.dsh-ps-empty-box {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  padding: 14px 16px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 12px;
+  background: var(--dsw-alias-card-fill, var(--dsw-alias-bg-layer-1));
+}
+.dsh-ps-empty-box > .dsh-ps-status {
+  min-width: 0;
+  flex: 1 1 200px;
+  overflow-wrap: anywhere;
+}
+.dsh-ps-warn-box {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 9px 12px;
+  border: 1px solid color-mix(in srgb, var(--dsw-alias-state-warn-primary) 35%, transparent);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 9%, transparent);
+  font-size: 12.5px;
+  color: var(--dsw-alias-label-primary);
+}
 @media (max-width: 480px) {
   .dsh-ps-owners-bar,
   .dsh-ps-owners-form {
@@ -721,6 +898,11 @@ body[data-ds-dark-theme] .dsh-ps-badge {
   .dsh-ps-icon img {
     width: 22px;
     height: 22px;
+  }
+}
+@media (pointer: coarse) {
+  .dsh-ps-input {
+    font-size: 16px;
   }
 }
 `;
@@ -944,6 +1126,52 @@ body[data-ds-dark-theme] .dsh-ps-badge {
       return null;
     }
 
+    function normalizeOwnersKey(owners) {
+      if (!Array.isArray(owners) || owners.length === 0) return '';
+      return [...owners]
+        .filter(o => typeof o === 'string' && o.trim().length > 0)
+        .map(o => o.trim().toLowerCase())
+        .sort()
+        .join(',');
+    }
+
+    function reconcileDiscoveredPlugin(plugin, installedItems) {
+      const slugLower = String(plugin.slug || '').toLowerCase();
+      const live = Array.isArray(installedItems)
+        ? installedItems.find(it =>
+            it.name === plugin.packageName
+            || (it.github && String(it.github.slug || '').toLowerCase() === slugLower)
+          )
+        : null;
+      if (live) {
+        return {
+          ...plugin,
+          installed: true,
+          enabled: Boolean(live.enabled),
+          installedName: live.name,
+          installedVersion: live.version || null,
+          installedMethod: live.installMethod || null,
+          readOnlyReason: live.readOnlyReason || null,
+          errorCode: live.errorCode || null,
+        };
+      }
+      // When live report items are loaded, trust live membership for profile-installed packages
+      // while keeping built-in/non-profile installation matches from the Host annotation.
+      if (Array.isArray(installedItems) && plugin.installed && plugin.installedMethod !== 'builtin') {
+        return {
+          ...plugin,
+          installed: false,
+          enabled: false,
+          installedName: null,
+          installedVersion: null,
+          installedMethod: null,
+          readOnlyReason: null,
+          errorCode: null,
+        };
+      }
+      return plugin;
+    }
+
     function createStore() {
       let state = {
         status: 'idle',
@@ -954,11 +1182,20 @@ body[data-ds-dark-theme] .dsh-ps-badge {
         checkingProgress: null,
         actions: {},
         lastCheckedNone: false,
+        discovery: {
+          status: 'idle',
+          ownersKey: '',
+          data: null,
+          error: null,
+          refreshing: false,
+        },
       };
       const listeners = new Set();
       let pmRemote = null;
       let inflightLoad = null;
+      let rerunLoad = false;
       let inflightCheckAll = null;
+      let discoverySeq = 0;
       const inflightSingleChecks = new Map();
       let wantAutoCheck = false;
       let canListVersionsNow = false;
@@ -1025,7 +1262,10 @@ body[data-ds-dark-theme] .dsh-ps-badge {
 
       async function load(force) {
         if (!force && state.status === 'ready' && state.report) return state.report;
-        if (inflightLoad) return inflightLoad;
+        if (inflightLoad) {
+          if (force) rerunLoad = true;
+          return inflightLoad;
+        }
 
         const hasData = state.report !== null;
         patch({
@@ -1035,14 +1275,20 @@ body[data-ds-dark-theme] .dsh-ps-badge {
         });
 
         inflightLoad = (async () => {
+          let lastData = null;
           try {
-            const res = await callHostApi(API_LIST_ROUTE, { method: 'GET' });
-            if (!res.ok) throw new Error('HTTP ' + res.status);
-            const data = await res.json();
-            patch({ status: 'ready', refreshing: false, report: data, error: null });
-            reconcileWithItems(Array.isArray(data.items) ? data.items : []);
-            return data;
+            do {
+              rerunLoad = false;
+              const res = await callHostApi(API_LIST_ROUTE, { method: 'GET' });
+              if (!res.ok) throw new Error('HTTP ' + res.status);
+              const data = await res.json();
+              lastData = data;
+              patch({ status: 'ready', refreshing: rerunLoad, report: data, error: null });
+              reconcileWithItems(Array.isArray(data.items) ? data.items : []);
+            } while (rerunLoad && !disposed);
+            return lastData;
           } catch (err) {
+            rerunLoad = false;
             patch({
               status: 'error',
               refreshing: false,
@@ -1264,9 +1510,82 @@ body[data-ds-dark-theme] .dsh-ps-badge {
         patch({ actions: activeOnly, lastCheckedNone: false });
         const report = await load(true);
         if (!report || !Array.isArray(report.items)) return;
+        ensureDiscoveryForReport(report, true);
         const canReg = canListVersionsNow && Boolean(getPmRemote());
         const targets = report.items.filter(it => isCheckableItem(it, canReg));
         await checkTargets(targets);
+      }
+
+      async function loadDiscovery(owners, force) {
+        const key = normalizeOwnersKey(owners);
+        if (!key) {
+          discoverySeq += 1;
+          if (state.discovery.status !== 'idle' || state.discovery.data !== null || state.discovery.ownersKey !== '') {
+            patch({
+              discovery: { status: 'idle', ownersKey: '', data: null, error: null, refreshing: false },
+            });
+          }
+          return null;
+        }
+        if (
+          !force
+          && state.discovery.ownersKey === key
+          && (state.discovery.status === 'ready' || state.discovery.status === 'loading')
+        ) {
+          return state.discovery.data;
+        }
+
+        const seq = ++discoverySeq;
+        const sameOwnersData = state.discovery.ownersKey === key ? state.discovery.data : null;
+        patch({
+          discovery: {
+            status: sameOwnersData ? state.discovery.status : 'loading',
+            ownersKey: key,
+            data: sameOwnersData,
+            error: null,
+            refreshing: true,
+          },
+        });
+
+        try {
+          const route = force ? (API_DISCOVER_GH_ROUTE + '?force=1') : API_DISCOVER_GH_ROUTE;
+          const res = await callHostApi(route, { method: 'GET' });
+          if (disposed || seq !== discoverySeq) return null;
+          const data = await res.json().catch(() => null);
+          if (!res.ok || !data) {
+            throw new Error((data && data.error) || ('HTTP ' + res.status));
+          }
+          patch({
+            discovery: {
+              status: 'ready',
+              ownersKey: key,
+              data,
+              error: null,
+              refreshing: false,
+            },
+          });
+          return data;
+        } catch (err) {
+          if (disposed || seq !== discoverySeq) return null;
+          patch({
+            discovery: {
+              status: 'error',
+              ownersKey: key,
+              data: sameOwnersData,
+              error: err instanceof Error ? err.message : String(err),
+              refreshing: false,
+            },
+          });
+          return null;
+        }
+      }
+
+      function ensureDiscoveryForReport(report, force) {
+        if (!wantAutoCheck || !report) return;
+        const owners = Array.isArray(report.configuredOwners) && report.configuredOwners.length > 0
+          ? report.configuredOwners
+          : (Array.isArray(report.ownOwners) ? report.ownOwners : []);
+        void loadDiscovery(owners, Boolean(force));
       }
 
       function onUpdateProgress(progress) {
@@ -1688,7 +2007,107 @@ body[data-ds-dark-theme] .dsh-ps-badge {
         if (!refreshed) {
           throw new Error('Reload failed after save');
         }
+        ensureDiscoveryForReport(refreshed, true);
         return data.ownOwners || [];
+      }
+
+      async function runInstallDiscovered(plugin, displayTitle) {
+        const pm = getPmRemote();
+        if (!pm || typeof pm.installBundle !== 'function' || isAnyMutationRunning()) return;
+        const key = plugin.packageName;
+        patch({
+          actions: {
+            ...state.actions,
+            [key]: { phase: 'running', kind: 'install', step: 'installing', requestId: null, pkgTitle: displayTitle },
+          },
+        });
+        try {
+          const answer = await pm.installBundle(plugin.installSpec, { enabled: true });
+          if (!answer || !answer.ok) {
+            throw new Error(answer && answer.error ? answer.error.message : 'RPC error');
+          }
+          const ch = answer.value;
+          if (ch.application === 'failed' || ch.application === 'cancelled') {
+            const reason = (ch.error && (ch.error.diagnostic || ch.error.code)) || ch.application;
+            throw new Error(reason);
+          }
+          const isRestart = ch.application === 'restart-required';
+          patch({
+            actions: {
+              ...state.actions,
+              [key]: {
+                phase: 'done',
+                tone: isRestart ? 'warn' : 'success',
+                key: isRestart ? 'installRestart' : 'installDone',
+                params: {},
+                pkgTitle: displayTitle,
+              },
+            },
+          });
+          await settleAfterMutation(key, false);
+        } catch (err) {
+          patch({
+            actions: {
+              ...state.actions,
+              [key]: {
+                phase: 'done',
+                tone: 'error',
+                key: 'installFailed',
+                params: { reason: err instanceof Error ? err.message : String(err) },
+                pkgTitle: displayTitle,
+              },
+            },
+          });
+        }
+      }
+
+      async function runEnableBundle(pkgName, displayTitle) {
+        const pm = getPmRemote();
+        if (!pm || typeof pm.setBundleEnabled !== 'function' || isAnyMutationRunning()) return;
+        patch({
+          actions: {
+            ...state.actions,
+            [pkgName]: { phase: 'running', kind: 'enable', step: 'installing', requestId: null, pkgTitle: displayTitle },
+          },
+        });
+        try {
+          const answer = await pm.setBundleEnabled(pkgName, true);
+          if (!answer || !answer.ok) {
+            throw new Error(answer && answer.error ? answer.error.message : 'RPC error');
+          }
+          const ch = answer.value;
+          if (ch.application === 'failed' || ch.application === 'cancelled') {
+            throw new Error(ch.error ? (ch.error.diagnostic || ch.error.code) : ch.application);
+          }
+          const isRestart = ch.application === 'restart-required';
+          const isOverridden = ch.application === 'overridden';
+          patch({
+            actions: {
+              ...state.actions,
+              [pkgName]: {
+                phase: 'done',
+                tone: (isRestart || isOverridden) ? 'warn' : 'success',
+                key: isRestart ? 'enableRestart' : (isOverridden ? 'enableOverridden' : 'enableDone'),
+                params: {},
+                pkgTitle: displayTitle,
+              },
+            },
+          });
+          await settleAfterMutation(pkgName, false);
+        } catch (err) {
+          patch({
+            actions: {
+              ...state.actions,
+              [pkgName]: {
+                phase: 'done',
+                tone: 'error',
+                key: 'enableFailed',
+                params: { reason: err instanceof Error ? err.message : String(err) },
+                pkgTitle: displayTitle,
+              },
+            },
+          });
+        }
       }
 
       function dismissAction(pkgName) {
@@ -1708,7 +2127,10 @@ body[data-ds-dark-theme] .dsh-ps-badge {
           if (autoCheck) wantAutoCheck = true;
           if (typeof canList === 'boolean') canListVersionsNow = canList;
           void load(false).then((report) => {
-            if (report) void checkUnchecked(report);
+            if (report) {
+              void checkUnchecked(report);
+              ensureDiscoveryForReport(report, false);
+            }
           });
         },
         setCanListVersions(canList) {
@@ -1720,9 +2142,15 @@ body[data-ds-dark-theme] .dsh-ps-badge {
         },
         setPmRemote,
         refreshAndCheck() { void checkAllAndRefresh(); },
+        rescanDiscovery() {
+          if (state.report) ensureDiscoveryForReport(state.report, true);
+        },
         retryLoad() {
           void load(true).then((report) => {
-            if (report) void checkUnchecked(report);
+            if (report) {
+              void checkUnchecked(report);
+              ensureDiscoveryForReport(report, false);
+            }
           });
         },
         checkOne(item) { void checkOne(item); },
@@ -1730,6 +2158,8 @@ body[data-ds-dark-theme] .dsh-ps-badge {
         runGitHubUpdate(item, avail, displayTitle, canUseUpdateBundle) { void runGitHubUpdate(item, avail, displayTitle, canUseUpdateBundle); },
         runOfficialTargetUpdate(item, displayTitle) { void runOfficialTargetUpdate(item, displayTitle); },
         runLocalReload(item, displayTitle) { void runLocalReload(item, displayTitle); },
+        runInstallDiscovered(plugin, displayTitle) { void runInstallDiscovered(plugin, displayTitle); },
+        runEnableBundle(pkgName, displayTitle) { void runEnableBundle(pkgName, displayTitle); },
         saveOwnOwners,
         dismissAction,
         onUpdateProgress,
@@ -1737,7 +2167,10 @@ body[data-ds-dark-theme] .dsh-ps-badge {
           if (state.status === 'idle') return;
           if (isAnyMutationRunning()) return;
           void load(true).then((report) => {
-            if (report) void checkUnchecked(report);
+            if (report) {
+              void checkUnchecked(report);
+              ensureDiscoveryForReport(report, false);
+            }
           });
         },
         dispose() { disposed = true; },
@@ -1773,13 +2206,12 @@ body[data-ds-dark-theme] .dsh-ps-badge {
       return t('methodRegistry');
     }
 
-    function resolveTitle(item, localeService) {
-      const title = item.meta && item.meta.title;
-      if (!title) return item.name;
-      if (typeof title === 'string') return title;
+    function resolveLocalizedText(value, fallback, localeService) {
+      if (!value) return fallback;
+      if (typeof value === 'string') return value;
       if (localeService && typeof localeService.resolveText === 'function') {
         try {
-          return localeService.resolveText(title) || item.name;
+          return localeService.resolveText(value) || fallback;
         } catch {
           // fall through
         }
@@ -1787,13 +2219,24 @@ body[data-ds-dark-theme] .dsh-ps-badge {
       const lang = localeService && typeof localeService.getLocale === 'function'
         ? String(localeService.getLocale().active || 'en').toLowerCase()
         : 'en';
-      if (lang.startsWith('zh') && title.zh) return title.zh;
-      return title.en || Object.values(title)[0] || item.name;
+      if (lang.startsWith('zh') && value.zh) return value.zh;
+      return value.en || Object.values(value)[0] || fallback;
+    }
+
+    function resolveTitle(item, localeService) {
+      const fallback = item.name || item.packageName || item.repo || '';
+      return resolveLocalizedText(item.meta && item.meta.title, fallback, localeService);
+    }
+
+    function resolveDescription(item, localeService) {
+      return resolveLocalizedText(item.meta && item.meta.description, item.description || '', localeService);
     }
 
     function updateStepLabel(action, t) {
       if (!action || action.phase !== 'running') return '';
       if (action.kind === 'reload') return t('reloadingLocalBtn');
+      if (action.kind === 'install') return t('installingBtn');
+      if (action.kind === 'enable') return t('enablingBtn');
       if (action.step === 'checking') return t('updateStepChecking');
       if (action.step === 'removing') return t('updateStepRemoving');
       if (action.step === 'installing') return t('updateStepInstalling');
@@ -1929,6 +2372,7 @@ body[data-ds-dark-theme] .dsh-ps-badge {
           }, []);
 
           const openPackage = props.openPackage;
+          const hostInstall = typeof props.install === 'function' ? props.install : null;
 
           const onCopy = useCallback((key, text) => {
             copyText(text).then((ok) => {
@@ -1945,7 +2389,35 @@ body[data-ds-dark-theme] .dsh-ps-badge {
           const items = report ? report.items : [];
           const checks = snap.checks || {};
           const actions = snap.actions || {};
+          const discovery = snap.discovery || { status: 'idle', ownersKey: '', data: null, error: null, refreshing: false };
           const anyActionRunning = Object.values(actions).some(a => a && a.phase === 'running');
+
+          const reconciledDiscovered = useMemo(() => {
+            const raw = discovery.data && Array.isArray(discovery.data.plugins) ? discovery.data.plugins : [];
+            return raw.map(p => reconcileDiscoveredPlugin(p, items));
+          }, [discovery.data, items]);
+
+          const availableDiscovered = useMemo(
+            () => reconciledDiscovered.filter(p => !p.installed),
+            [reconciledDiscovered],
+          );
+          const installedDiscovered = useMemo(
+            () => reconciledDiscovered.filter(p => p.installed),
+            [reconciledDiscovered],
+          );
+
+          const triggerDiscoverInstall = useCallback((plugin, title) => {
+            if (!canInstall || !plugin || !plugin.installSpec) return;
+            if (hostInstall) {
+              hostInstall({
+                spec: plugin.installSpec,
+                title,
+                version: plugin.version || 'HEAD',
+              });
+              return;
+            }
+            store.runInstallDiscovered(plugin, title);
+          }, [canInstall, hostInstall]);
 
           const openOwnersEditor = useCallback(() => {
             const configured = (report && Array.isArray(report.configuredOwners)) ? report.configuredOwners : [];
@@ -2006,10 +2478,14 @@ body[data-ds-dark-theme] .dsh-ps-badge {
 
           const orphanedAlerts = useMemo(() => {
             const present = new Set(items.map(it => it.name));
+            for (const p of reconciledDiscovered) {
+              if (p.packageName) present.add(p.packageName);
+              if (p.installedName) present.add(p.installedName);
+            }
             return Object.entries(actions)
               .filter(([pkgName, act]) => act && act.phase === 'done' && !present.has(pkgName))
               .map(([pkgName, act]) => ({ pkgName, act }));
-          }, [items, actions]);
+          }, [items, reconciledDiscovered, actions]);
 
           const groups = useMemo(() => {
             const defs = [
@@ -2055,20 +2531,27 @@ body[data-ds-dark-theme] .dsh-ps-badge {
           }
 
           const counts = report ? report.counts : { total: 0, mine: 0, local: 0, public: 0, official: 0 };
-          const pills = [
-            { id: 'all', count: counts.total, label: t('summaryAll', { count: String(counts.total) }), dot: null, highlight: false },
-            { id: 'updates', count: updatableCount, label: t('filterUpdates', { count: String(updatableCount) }), dot: 'dsh-ps-dot-updates', highlight: updatableCount > 0 },
-            { id: 'mine', count: counts.mine, label: `${t('catMine')} (${counts.mine})`, dot: 'dsh-ps-dot-mine', highlight: false },
-            { id: 'local', count: counts.local, label: `${t('catLocal')} (${counts.local})`, dot: 'dsh-ps-dot-local', highlight: false },
-            { id: 'public', count: counts.public, label: `${t('catPublic')} (${counts.public})`, dot: 'dsh-ps-dot-public', highlight: false },
-            { id: 'official', count: counts.official, label: `${t('catOfficial')} (${counts.official})`, dot: 'dsh-ps-dot-official', highlight: false },
-          ];
+          const availableCount = availableDiscovered.length;
+          const configuredOwners = (report && Array.isArray(report.configuredOwners)) ? report.configuredOwners : [];
+          const effectiveOwners = (report && Array.isArray(report.ownOwners)) ? report.ownOwners : [];
+          const displayOwners = configuredOwners.length > 0 ? configuredOwners : effectiveOwners;
+          const isAutoOwners = configuredOwners.length === 0 && effectiveOwners.length > 0;
+          const canEditOwners = Boolean(report && report.canSaveOwners);
+          const isScanningDiscovery = Boolean(discovery.refreshing || discovery.status === 'loading');
+          const discoveryOwnerErrors = discovery.data && Array.isArray(discovery.data.ownerErrors) ? discovery.data.ownerErrors : [];
+          const allOwnersFailed = displayOwners.length > 0 && discoveryOwnerErrors.length >= displayOwners.length && reconciledDiscovered.length === 0;
+          const showAvailableInCurrentFilter = (filter === 'all' || filter === 'mine' || filter === 'discover') && availableDiscovered.length > 0;
+          const showDiscoveryProgressBar = isScanningDiscovery;
 
-          const emptyMessage = filter === 'all'
-            ? t('emptyAll')
-            : (filter === 'updates'
-                ? t('emptyUpdates')
-                : (filter === 'mine' ? t('emptyMineHint') : t('emptyCategory')));
+          const pills = [
+            { id: 'all', empty: false, label: t('summaryAll', { count: String(counts.total) }), dot: null, highlight: false },
+            { id: 'updates', empty: updatableCount === 0, label: t('filterUpdates', { count: String(updatableCount) }), dot: 'dsh-ps-dot-updates', highlight: updatableCount > 0 },
+            { id: 'discover', empty: availableCount === 0 && displayOwners.length > 0 && !isScanningDiscovery && reconciledDiscovered.length === 0, label: t('filterDiscover', { count: String(availableCount) }), dot: 'dsh-ps-dot-discover', highlight: availableCount > 0 },
+            { id: 'mine', empty: counts.mine === 0 && availableCount === 0, label: `${t('catMine')} (${counts.mine})`, dot: 'dsh-ps-dot-mine', highlight: false },
+            { id: 'local', empty: counts.local === 0, label: `${t('catLocal')} (${counts.local})`, dot: 'dsh-ps-dot-local', highlight: false },
+            { id: 'public', empty: counts.public === 0, label: `${t('catPublic')} (${counts.public})`, dot: 'dsh-ps-dot-public', highlight: false },
+            { id: 'official', empty: counts.official === 0, label: `${t('catOfficial')} (${counts.official})`, dot: 'dsh-ps-dot-official', highlight: false },
+          ];
 
           const progress = snap.checkingProgress;
           const isChecking = Boolean(progress);
@@ -2076,10 +2559,211 @@ body[data-ds-dark-theme] .dsh-ps-badge {
             ? t('checkingProgress', { current: String(progress.current), total: String(progress.total) })
             : (snap.refreshing ? t('refreshing') : t('checkUpdates'));
 
-          const configuredOwners = (report && Array.isArray(report.configuredOwners)) ? report.configuredOwners : [];
-          const effectiveOwners = (report && Array.isArray(report.ownOwners)) ? report.ownOwners : [];
-          const isAutoOwners = configuredOwners.length === 0 && effectiveOwners.length > 0;
-          const canEditOwners = Boolean(report && report.canSaveOwners);
+          const emptyMessage = filter === 'all'
+            ? (isScanningDiscovery ? t('discoverScanningDetail', { owners: displayOwners.join(', ') }) : t('emptyAll'))
+            : (filter === 'updates'
+                ? t('emptyUpdates')
+                : (filter === 'mine'
+                    ? (isScanningDiscovery
+                        ? t('discoverScanningDetail', { owners: displayOwners.join(', ') })
+                        : (displayOwners.length > 0 ? t('emptyCategory') : t('emptyMineHint')))
+                    : t('emptyCategory')));
+
+          function renderDiscoveredCard(plugin) {
+            const title = resolveTitle(plugin, ctx.locale);
+            const desc = resolveDescription(plugin, ctx.locale);
+            const versionLabel = formatVersion(plugin.installed ? (plugin.installedVersion || plugin.version) : plugin.version);
+            const iconSrc = plugin.meta && typeof plugin.meta.icon === 'string' ? plugin.meta.icon : null;
+            const copyKey = 'discover:' + plugin.slug;
+            const copiedForThis = copyState && copyState.key === copyKey ? copyState : null;
+            const copyLabel = copiedForThis
+              ? (copiedForThis.ok ? t('copied') : t('copyFailed'))
+              : t('copyInstall');
+            const actionKey = plugin.installedName || plugin.packageName;
+            const actionEntry = actions[actionKey];
+            const isActionRunning = Boolean(actionEntry && actionEntry.phase === 'running');
+
+            const actionButtons = [];
+            if (!plugin.installed) {
+              if (canInstall) {
+                actionButtons.push(
+                  h('button', {
+                    key: 'install',
+                    type: 'button',
+                    className: 'dsh-ps-btn',
+                    'data-variant': 'primary',
+                    disabled: anyActionRunning || isActionRunning,
+                    'aria-busy': isActionRunning,
+                    'aria-label': t('installBtnAria', { name: title }),
+                    onClick: () => triggerDiscoverInstall(plugin, title),
+                  }, isActionRunning ? updateStepLabel(actionEntry, t) : t('installBtn'))
+                );
+              }
+              actionButtons.push(
+                h('button', {
+                  key: 'copy',
+                  type: 'button',
+                  className: 'dsh-ps-btn',
+                  title: plugin.installSpec,
+                  'aria-label': t('copyInstallAria', { name: title }),
+                  onClick: () => onCopy(copyKey, plugin.installSpec),
+                }, copyLabel)
+              );
+            } else {
+              if (
+                !plugin.enabled
+                && !plugin.readOnlyReason
+                && !plugin.errorCode
+                && plugin.installedName
+                && plugin.installedName !== SELF_PACKAGE
+                && canSetBundle
+              ) {
+                actionButtons.push(
+                  h('button', {
+                    key: 'enable',
+                    type: 'button',
+                    className: 'dsh-ps-btn',
+                    'data-variant': 'primary',
+                    disabled: anyActionRunning || isActionRunning,
+                    'aria-busy': isActionRunning,
+                    'aria-label': t('enableBtnAria', { name: title }),
+                    onClick: () => store.runEnableBundle(plugin.installedName, title),
+                  }, isActionRunning ? updateStepLabel(actionEntry, t) : t('enableBtn'))
+                );
+              }
+              if (typeof openPackage === 'function' && plugin.installedName) {
+                actionButtons.push(
+                  h('button', {
+                    key: 'details',
+                    type: 'button',
+                    className: 'dsh-ps-btn',
+                    'aria-label': t('openDetailsAria', { name: title }),
+                    onClick: () => openPackage(plugin.installedName),
+                  }, t('openDetailsBtn'))
+                );
+              }
+            }
+
+            const stateLabel = plugin.installed
+              ? (plugin.enabled ? t('stateEnabled') : t('stateDisabled'))
+              : t('stateNotInstalled');
+
+            return h('li', {
+              key: plugin.slug,
+              className: 'dsh-ps-card',
+              'data-cat': plugin.installed ? 'mine' : 'discover',
+              'data-discovered-repo': plugin.slug,
+            },
+              h(PluginGlyph, { src: iconSrc }),
+              h('div', { className: 'dsh-ps-card-body' },
+                h('div', { className: 'dsh-ps-card-top' },
+                  h('div', { className: 'dsh-ps-title-row' },
+                    plugin.installed && typeof openPackage === 'function' && plugin.installedName
+                      ? h('button', {
+                          type: 'button',
+                          className: 'dsh-ps-name-btn',
+                          onClick: () => openPackage(plugin.installedName),
+                        }, title)
+                      : h('a', {
+                          className: 'dsh-ps-name-btn',
+                          href: plugin.url,
+                          target: '_blank',
+                          rel: 'noreferrer noopener',
+                        },
+                          title,
+                          h('span', { className: 'dsh-ps-ext-icon', 'aria-hidden': 'true' }, '↗')
+                        ),
+                    h('span', { className: 'dsh-ps-badge', 'data-tone': 'mine' }, t('badgeDiscovered')),
+                    versionLabel ? h('span', { className: 'dsh-ps-pkg' }, versionLabel) : null,
+                    plugin.isFork ? h('span', { className: 'dsh-ps-badge', 'data-tone': 'official' }, t('badgeFork')) : null,
+                    plugin.isArchived ? h('span', { className: 'dsh-ps-badge', 'data-tone': 'warn' }, t('badgeArchived')) : null
+                  ),
+                  h('span', { className: 'dsh-ps-state', 'data-enabled': plugin.installed && plugin.enabled ? 'true' : 'false' },
+                    h('span', { className: 'dsh-ps-state-dot', 'aria-hidden': 'true' }),
+                    h('span', null, stateLabel)
+                  )
+                ),
+                desc ? h('p', { className: 'dsh-ps-desc' }, desc) : null,
+                h('div', { className: 'dsh-ps-meta' },
+                  h('div', { className: 'dsh-ps-meta-line' },
+                    h('span', { className: 'dsh-ps-meta-label' }, t('pkgNameLabel')),
+                    h('code', { className: 'dsh-ps-code' }, plugin.packageName),
+                    plugin.enginesDsh
+                      ? [
+                          h('span', { key: 'sep', className: 'dsh-ps-sep', 'aria-hidden': 'true' }, '·'),
+                          h('span', { key: 'eng-l', className: 'dsh-ps-meta-label' }, t('enginesLabel')),
+                          h('code', { key: 'eng-v', className: 'dsh-ps-code' }, plugin.enginesDsh),
+                        ]
+                      : null
+                  ),
+                  h('div', { className: 'dsh-ps-meta-line' },
+                    h('span', { className: 'dsh-ps-meta-label' }, t('repoLabel')),
+                    h('a', {
+                      className: 'dsh-ps-link',
+                      href: plugin.url,
+                      target: '_blank',
+                      rel: 'noreferrer noopener',
+                    }, plugin.slug)
+                  )
+                ),
+                actionButtons.length > 0
+                  ? h('div', { className: 'dsh-ps-actions' }, ...actionButtons)
+                  : null,
+                actionEntry && actionEntry.phase === 'done'
+                  ? h('p', {
+                      className: 'dsh-ps-feedback',
+                      'data-tone': actionEntry.tone,
+                      role: actionEntry.tone === 'error' ? 'alert' : 'status',
+                    }, t(actionEntry.key, actionEntry.params))
+                  : null
+              )
+            );
+          }
+
+          let discoverySubbarNodes = null;
+          if (!editingOwners && displayOwners.length > 0) {
+            if (isScanningDiscovery) {
+              discoverySubbarNodes = h('span', { key: 'd-cluster', className: 'dsh-ps-owners-cluster' },
+                h('span', { className: 'dsh-ps-hint', role: 'status', 'aria-live': 'polite' }, t('discoverScanningShort'))
+              );
+            } else if (discovery.status === 'error' || allOwnersFailed) {
+              discoverySubbarNodes = h('span', { key: 'd-cluster', className: 'dsh-ps-owners-cluster' },
+                h('span', { className: 'dsh-ps-feedback', 'data-tone': 'error', role: 'status', 'aria-live': 'polite' }, t('discoverSummaryError')),
+                h('button', {
+                  type: 'button',
+                  className: 'dsh-ps-link-btn',
+                  disabled: isScanningDiscovery || anyActionRunning,
+                  onClick: () => store.rescanDiscovery(),
+                }, t('discoverRetryBtn'))
+              );
+            } else if (discovery.status === 'ready' && discovery.data) {
+              const totalDiscovered = reconciledDiscovered.length;
+              const hasPartialErrors = discoveryOwnerErrors.length > 0;
+              const summaryText = hasPartialErrors
+                ? t('discoverSummaryPartialError', { total: String(totalDiscovered) })
+                : (availableCount > 0
+                    ? t('discoverSummaryAvail', { total: String(totalDiscovered), available: String(availableCount) })
+                    : (totalDiscovered > 0
+                        ? t('discoverSummaryAllInstalled', { total: String(totalDiscovered) })
+                        : t('discoverSummaryNone')));
+              const canJumpToDiscover = totalDiscovered > 0 && filter !== 'discover';
+              discoverySubbarNodes = h('span', { key: 'd-cluster', className: 'dsh-ps-owners-cluster' },
+                canJumpToDiscover
+                  ? h('button', {
+                      type: 'button',
+                      className: 'dsh-ps-jump-btn',
+                      onClick: () => setFilter('discover'),
+                    }, summaryText)
+                  : h('span', { className: 'dsh-ps-hint', role: 'status', 'aria-live': 'polite' }, summaryText),
+                h('button', {
+                  type: 'button',
+                  className: 'dsh-ps-link-btn',
+                  disabled: isScanningDiscovery || anyActionRunning,
+                  onClick: () => store.rescanDiscovery(),
+                }, hasPartialErrors ? t('discoverRetryBtn') : t('discoverRescanBtn'))
+              );
+            }
+          }
 
           return h('section', { className: 'dsh-ps-wrap', 'data-plugin-sources-tab': '' },
             h('div', { className: 'dsh-ps-topbar' },
@@ -2090,7 +2774,7 @@ body[data-ds-dark-theme] .dsh-ps-badge {
                     type: 'button',
                     className: 'dsh-ps-pill',
                     'aria-pressed': filter === p.id,
-                    'data-empty': p.id !== 'all' && p.count === 0 ? 'true' : 'false',
+                    'data-empty': p.empty ? 'true' : 'false',
                     'data-highlight': p.highlight ? 'true' : 'false',
                     onClick: () => setFilter(p.id),
                   },
@@ -2163,8 +2847,8 @@ body[data-ds-dark-theme] .dsh-ps-badge {
                     )
                   : [
                       h('p', { key: 'hint', className: 'dsh-ps-hint' },
-                        effectiveOwners.length > 0
-                          ? t(isAutoOwners ? 'ownOwnersAutoHint' : 'ownOwnersHint', { owners: effectiveOwners.join(', ') })
+                        displayOwners.length > 0
+                          ? t(isAutoOwners ? 'ownOwnersAutoHint' : 'ownOwnersHint', { owners: displayOwners.join(', ') })
                           : t('ownOwnersUnset')),
                       canEditOwners
                         ? h('button', {
@@ -2178,6 +2862,7 @@ body[data-ds-dark-theme] .dsh-ps-badge {
                       ownersSaved
                         ? h('span', { key: 'saved', className: 'dsh-ps-feedback', 'data-tone': 'success', role: 'status' }, t('savedOwnersNotice'))
                         : null,
+                      discoverySubbarNodes,
                     ],
                 ownersError
                   ? h('p', { className: 'dsh-ps-feedback', 'data-tone': 'error', role: 'alert' },
@@ -2198,9 +2883,110 @@ body[data-ds-dark-theme] .dsh-ps-badge {
                           : null))
               )
             ),
-            groups.length === 0
+            showDiscoveryProgressBar
+              ? h('div', {
+                  className: 'dsh-ps-progress',
+                  role: 'progressbar',
+                  'aria-label': t('discoverScanningAria'),
+                  'aria-valuetext': t('discoverScanningShort'),
+                },
+                  h('div', { className: 'dsh-ps-progress-bar' })
+                )
+              : null,
+            (filter === 'discover' || filter === 'mine' || filter === 'all') && discovery.status === 'error'
+              ? h('div', { className: 'dsh-ps-error', role: 'alert' },
+                  h('span', null, t('discoverFatalError', { reason: discovery.error || 'unknown error' })),
+                  h('button', {
+                    type: 'button',
+                    className: 'dsh-ps-btn',
+                    disabled: isScanningDiscovery,
+                    onClick: () => store.rescanDiscovery(),
+                  }, t('discoverRetryBtn'))
+                )
+              : null,
+            (filter === 'discover' || filter === 'mine' || filter === 'all') && discoveryOwnerErrors.length > 0
+              ? discoveryOwnerErrors.map(oe =>
+                  h('div', { key: oe.owner, className: 'dsh-ps-warn-box', role: 'alert' },
+                    h('span', null, t('discoverOwnerError', { owner: oe.owner, reason: oe.reason })),
+                    h('button', {
+                      type: 'button',
+                      className: 'dsh-ps-btn',
+                      disabled: isScanningDiscovery,
+                      onClick: () => store.rescanDiscovery(),
+                    }, t('discoverRetryBtn'))
+                  )
+                )
+              : null,
+            showAvailableInCurrentFilter
+              ? h('div', { className: 'dsh-ps-group', 'data-source-group': 'discover-available' },
+                  h('div', { className: 'dsh-ps-group-head' },
+                    h('span', { className: 'dsh-ps-pill-dot dsh-ps-dot-discover', 'aria-hidden': 'true' }),
+                    h('h3', { className: 'dsh-ps-group-title' }, t('catDiscoverAvailable')),
+                    h('span', { className: 'dsh-ps-group-count' }, String(availableDiscovered.length))
+                  ),
+                  h('ul', { className: 'dsh-ps-list', 'aria-label': t('catDiscoverAvailable') },
+                    availableDiscovered.map(renderDiscoveredCard)
+                  )
+                )
+              : null,
+            filter === 'discover'
+              ? (displayOwners.length === 0
+                  ? h('div', { className: 'dsh-ps-empty-box' },
+                      h('p', { className: 'dsh-ps-status', role: 'status' }, t('discoverUnsetHint')),
+                      canEditOwners && !editingOwners
+                        ? h('button', {
+                            type: 'button',
+                            className: 'dsh-ps-btn',
+                            'data-variant': 'primary',
+                            onClick: openOwnersEditor,
+                          }, t('editOwnersBtn'))
+                        : null
+                    )
+                  : (isScanningDiscovery && !discovery.data
+                      ? h('p', { className: 'dsh-ps-status', role: 'status', 'aria-live': 'polite' },
+                          t('discoverScanningDetail', { owners: displayOwners.join(', ') }))
+                      : (discovery.status === 'error' && !discovery.data
+                          ? null
+                          : [
+                              availableDiscovered.length === 0 && installedDiscovered.length > 0
+                                ? h('p', { key: 'all-inst', className: 'dsh-ps-status', role: 'status' },
+                                    t('discoverAllInstalledHint', { owners: displayOwners.join(', '), total: String(reconciledDiscovered.length) }))
+                                : null,
+                              availableDiscovered.length === 0 && installedDiscovered.length === 0 && !allOwnersFailed
+                                ? h('div', { key: 'none', className: 'dsh-ps-empty-box' },
+                                    h('p', { className: 'dsh-ps-status', role: 'status' }, t('discoverNoPluginsHint', { owners: displayOwners.join(', ') })),
+                                    h('button', {
+                                      type: 'button',
+                                      className: 'dsh-ps-btn',
+                                      disabled: isScanningDiscovery,
+                                      onClick: () => store.rescanDiscovery(),
+                                    }, t('discoverRescanBtn'))
+                                  )
+                                : null,
+                              installedDiscovered.length > 0
+                                ? h('div', { key: 'disc-inst', className: 'dsh-ps-group', 'data-source-group': 'discover-installed' },
+                                    h('div', { className: 'dsh-ps-group-head' },
+                                      h('span', { className: 'dsh-ps-pill-dot dsh-ps-dot-mine', 'aria-hidden': 'true' }),
+                                      h('h3', { className: 'dsh-ps-group-title' }, t('catDiscoverInstalled')),
+                                      h('span', { className: 'dsh-ps-group-count' }, String(installedDiscovered.length))
+                                    ),
+                                    h('ul', { className: 'dsh-ps-list', 'aria-label': t('catDiscoverInstalled') },
+                                      installedDiscovered.map(renderDiscoveredCard)
+                                    )
+                                  )
+                                : null,
+                              discovery.data && discovery.data.truncated
+                                ? h('p', { key: 'trunc', className: 'dsh-ps-hint' },
+                                    t('discoverTruncatedNote', {
+                                      scanned: String(discovery.data.scannedRepos || 0),
+                                      total: String(discovery.data.totalRepos || 0),
+                                    }))
+                                : null,
+                            ])))
+              : groups.length === 0 && !showAvailableInCurrentFilter
               ? h('p', { className: 'dsh-ps-status', role: 'status', 'aria-live': 'polite' }, emptyMessage)
-              : groups.map(group =>
+              : [
+                  ...groups.map(group =>
                 h('div', { key: group.id, className: 'dsh-ps-group', 'data-source-group': group.id },
                   h('div', { className: 'dsh-ps-group-head' },
                     h('span', { className: 'dsh-ps-pill-dot ' + group.dot, 'aria-hidden': 'true' }),
@@ -2367,6 +3153,20 @@ body[data-ds-dark-theme] .dsh-ps-badge {
                           }, t('openDetailsBtn'))
                         );
                       }
+                      if (!item.enabled && !item.errorCode && !item.readOnlyReason && !isSelf && canSetBundle) {
+                        primaryButtons.push(
+                          h('button', {
+                            key: 'enable',
+                            type: 'button',
+                            className: 'dsh-ps-btn',
+                            'data-variant': 'primary',
+                            disabled: anyActionRunning || isActionRunning,
+                            'aria-busy': isActionRunning,
+                            'aria-label': t('enableBtnAria', { name: title }),
+                            onClick: () => store.runEnableBundle(item.name, title),
+                          }, isActionRunning ? updateStepLabel(actionEntry, t) : t('enableBtn'))
+                        );
+                      }
 
                       const actionFeedback = actionEntry && actionEntry.phase === 'done'
                         ? h('div', { className: 'dsh-ps-feedback-row' },
@@ -2455,7 +3255,15 @@ body[data-ds-dark-theme] .dsh-ps-badge {
                     })
                   )
                 )
-              )
+              ),
+                  showAvailableInCurrentFilter && discovery.data && discovery.data.truncated
+                    ? h('p', { key: 'trunc-list', className: 'dsh-ps-hint' },
+                        t('discoverTruncatedNote', {
+                          scanned: String(discovery.data.scannedRepos || 0),
+                          total: String(discovery.data.totalRepos || 0),
+                        }))
+                    : null,
+                ]
           );
         }
 

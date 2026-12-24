@@ -1,8 +1,10 @@
 import {
+  annotateDiscoveredPlugins,
   buildPluginSourcesReport,
   checkGitHubUpdate,
   computeLocalDirFingerprint,
   detectInstallMethod,
+  discoverGitHubOwnerPlugins,
   extractLocalPath,
   parseOwnersInput,
 } from './sources.js'
@@ -13,6 +15,9 @@ export const inject = ['pluginManager']
 export const API_PATH = '/api/plugin-sources/v1/list'
 export const CHECK_GITHUB_PATH = '/api/plugin-sources/v1/check-github'
 export const OWN_OWNERS_PATH = '/api/plugin-sources/v1/own-owners'
+export const DISCOVER_GITHUB_PATH = '/api/plugin-sources/v1/discover'
+
+const DISCOVERY_CACHE_TTL_MS = 5 * 60 * 1000
 
 /**
  * Retained across config-edit fiber restarts within the same Host process so
@@ -21,6 +26,20 @@ export const OWN_OWNERS_PATH = '/api/plugin-sources/v1/own-owners'
  */
 const persistedLocalBaselines = new Map()
 let persistedBaselineSeeded = false
+
+/**
+ * Retained across fiber restarts so switching tabs does not repeatedly scrape GitHub.
+ * @type {Map<string, { expiresAt: number, data: any }>}
+ */
+const persistedDiscoveryCache = new Map()
+/** @type {Map<string, Promise<any>>} */
+const inflightDiscovery = new Map()
+
+/** Clear cached GitHub discovery snapshots (primarily for testing). */
+export function clearDiscoveryCache() {
+  persistedDiscoveryCache.clear()
+  inflightDiscovery.clear()
+}
 
 function jsonResponse(payload, status = 200) {
   return new Response(JSON.stringify(payload), {
@@ -36,12 +55,14 @@ function jsonResponse(payload, status = 200) {
  * Expose read-only and configuration endpoints for the Sources tab:
  *   - GET  /api/plugin-sources/v1/list          — classified installed plugins + local change status
  *   - GET  /api/plugin-sources/v1/check-github  — check a GitHub-installed bundle's remote tags/HEAD
+ *   - GET  /api/plugin-sources/v1/discover      — discover DSH bundles across configured GitHub owners
  *   - POST /api/plugin-sources/v1/own-owners    — persist `ownOwners` via `ctx.configEditor`
  *
  * @param {import('@deepseek-ai/cordis').Context} ctx
  * @param {{ ownOwners?: string[] }} [config]
  */
 export function apply(ctx, config = {}) {
+  const discoverFn = typeof config?._discoverImpl === 'function' ? config._discoverImpl : discoverGitHubOwnerPlugins
   const initialParsed = parseOwnersInput(Array.isArray(config?.ownOwners) ? config.ownOwners : [])
   const ownOwners = initialParsed.ok ? initialParsed.owners : []
 
@@ -176,7 +197,77 @@ export function apply(ctx, config = {}) {
         return jsonResponse({ error: `Invalid GitHub username(s): ${parsed.invalid.join(', ')}` }, 400)
       }
       await editor.edit(entry, current => ({ ...(current ?? {}), ownOwners: parsed.owners }))
+      // Update in-memory state immediately so follow-up /list or /discover requests
+      // arriving before the Cordis fiber restarts see the newly saved owners.
+      ownOwners.splice(0, ownOwners.length, ...parsed.owners)
       return jsonResponse({ ok: true, ownOwners: parsed.owners }, 200)
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      return jsonResponse({ error: message }, 500)
+    }
+  }
+
+  async function serveDiscoverGitHub(request) {
+    try {
+      const url = new URL(request.url, 'http://localhost')
+      const force = url.searchParams.get('force') === '1'
+      const bundles = await ctx.pluginManager.listBundles()
+      const report = buildPluginSourcesReport(bundles, {
+        profileDir: process.env.DSH_PROFILE_DIR,
+        ownOwners,
+        localFingerprints: persistedLocalBaselines,
+      })
+      const targetOwners = report.configuredOwners.length > 0 ? report.configuredOwners : report.ownOwners
+      if (targetOwners.length === 0) {
+        return jsonResponse({
+          scannedAt: new Date().toISOString(),
+          owners: [],
+          scannedRepos: 0,
+          totalRepos: 0,
+          truncated: false,
+          ownerErrors: [],
+          plugins: [],
+          cached: false,
+        }, 200)
+      }
+
+      const cacheKey = [...targetOwners].map(o => o.toLowerCase()).sort().join(',')
+      const now = Date.now()
+      let base = null
+      let cached = false
+
+      if (!force) {
+        const hit = persistedDiscoveryCache.get(cacheKey)
+        if (hit && hit.expiresAt > now) {
+          base = hit.data
+          cached = true
+        }
+      } else {
+        persistedDiscoveryCache.delete(cacheKey)
+      }
+
+      if (!base) {
+        let task = !force ? inflightDiscovery.get(cacheKey) : undefined
+        if (!task) {
+          task = Promise.resolve(discoverFn(targetOwners)).finally(() => {
+            if (inflightDiscovery.get(cacheKey) === task) {
+              inflightDiscovery.delete(cacheKey)
+            }
+          })
+          inflightDiscovery.set(cacheKey, task)
+        }
+        base = await task
+        if (base && Array.isArray(base.ownerErrors) && base.ownerErrors.length === 0) {
+          persistedDiscoveryCache.set(cacheKey, { expiresAt: Date.now() + DISCOVERY_CACHE_TTL_MS, data: base })
+        }
+      }
+
+      const annotated = annotateDiscoveredPlugins(base.plugins, bundles, report.items)
+      return jsonResponse({
+        ...base,
+        plugins: annotated,
+        cached,
+      }, 200)
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       return jsonResponse({ error: message }, 500)
@@ -197,6 +288,13 @@ export function apply(ctx, config = {}) {
       requestBody: 'buffered',
       fetch: serveCheckGitHub,
     }), `plugin-sources: ${CHECK_GITHUB_PATH}`)
+
+    scope.effect(() => scope.connection.fetch.register({
+      path: DISCOVER_GITHUB_PATH,
+      methods: ['GET'],
+      requestBody: 'buffered',
+      fetch: serveDiscoverGitHub,
+    }), `plugin-sources: ${DISCOVER_GITHUB_PATH}`)
 
     scope.effect(() => scope.connection.fetch.register({
       path: OWN_OWNERS_PATH,

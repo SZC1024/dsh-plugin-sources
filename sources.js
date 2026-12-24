@@ -1057,3 +1057,768 @@ export function buildPluginSourcesReport(bundles, options = {}) {
     items,
   }
 }
+
+const ICON_MIME_TYPES = {
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+}
+const MAX_DISCOVERED_ICON_BYTES = 65536
+const DSH_REPO_HINT_RE = /(?:^|[-_\s])(?:dsh|deepseek|harness|plugin)(?:$|[-_\s])/i
+
+/**
+ * Decode common HTML character references and collapse inner whitespace.
+ *
+ * @param {string} raw
+ * @returns {string}
+ */
+export function decodeHtmlEntities(raw) {
+  if (typeof raw !== 'string') return ''
+  return raw
+    .replace(/<[^>]*>/g, ' ')
+    .replace(/&(#x[0-9a-f]+|#\d+|amp|lt|gt|quot|apos|nbsp);/gi, (match, ent) => {
+      const lower = ent.toLowerCase()
+      if (lower === 'amp') return '&'
+      if (lower === 'lt') return '<'
+      if (lower === 'gt') return '>'
+      if (lower === 'quot') return '"'
+      if (lower === 'apos') return "'"
+      if (lower === 'nbsp') return ' '
+      if (lower.startsWith('#x')) {
+        const cp = Number.parseInt(lower.slice(2), 16)
+        return Number.isFinite(cp) && cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : match
+      }
+      if (lower.startsWith('#')) {
+        const cp = Number.parseInt(lower.slice(1), 10)
+        return Number.isFinite(cp) && cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : match
+      }
+      return match
+    })
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+/**
+ * Validate and normalize a package-relative path (rejecting traversal, URLs, or absolute paths).
+ *
+ * @param {unknown} raw
+ * @returns {string | null}
+ */
+function sanitizePackageRelPath(raw) {
+  if (typeof raw !== 'string') return null
+  const trimmed = raw.trim().replace(/^\.\//, '')
+  if (!trimmed || trimmed.startsWith('/') || trimmed.includes('\\') || /^[a-z][a-z0-9+.-]*:/i.test(trimmed)) {
+    return null
+  }
+  const parts = trimmed.split('/')
+  if (parts.some(p => !p || p === '.' || p === '..')) return null
+  return parts.join('/')
+}
+
+/**
+ * Reject SVG payloads with active content (scripts, event handlers, foreignObject).
+ *
+ * @param {string} text
+ * @returns {boolean}
+ */
+function isSafeSvgContent(text) {
+  if (typeof text !== 'string' || !/<svg[\s>]/i.test(text)) return false
+  if (/<(?:script|foreignObject|iframe|object|embed)\b/i.test(text)) return false
+  if (/\son[a-z]+\s*=/i.test(text)) return false
+  if (/javascript\s*:/i.test(text)) return false
+  return true
+}
+
+/**
+ * Fetch a URL with a per-request timeout.
+ *
+ * @param {typeof fetch} fetchFn
+ * @param {string} url
+ * @param {RequestInit} init
+ * @param {number} timeoutMs
+ * @returns {Promise<Response>}
+ */
+async function fetchWithTimeout(fetchFn, url, init, timeoutMs) {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), timeoutMs)
+  try {
+    return await fetchFn(url, { ...init, signal: controller.signal })
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+/**
+ * Run an async worker across `items` with bounded concurrency, preserving order.
+ *
+ * @template T, R
+ * @param {readonly T[]} items
+ * @param {number} concurrency
+ * @param {(item: T, index: number) => Promise<R>} worker
+ * @returns {Promise<R[]>}
+ */
+async function mapWithConcurrency(items, concurrency, worker) {
+  const results = new Array(items.length)
+  const limit = Math.max(1, Math.min(concurrency, items.length || 1))
+  let cursor = 0
+
+  async function runner() {
+    while (cursor < items.length) {
+      const idx = cursor++
+      results[idx] = await worker(items[idx], idx)
+    }
+  }
+
+  await Promise.all(Array.from({ length: limit }, () => runner()))
+  return results
+}
+
+/**
+ * Parse a GitHub user repositories HTML page (`https://github.com/<owner>?tab=repositories`).
+ *
+ * @param {string} html
+ * @param {string} owner
+ * @returns {{
+ *   repos: Array<{
+ *     owner: string,
+ *     repo: string,
+ *     slug: string,
+ *     url: string,
+ *     description: string | null,
+ *     isFork: boolean,
+ *     isArchived: boolean,
+ *     updatedAt: string | null,
+ *   }>,
+ *   nextPageUrl: string | null,
+ *   isOrgHint: boolean,
+ *   recognizedPage: boolean,
+ * }}
+ */
+export function parseGitHubUserReposHtml(html, owner) {
+  const repos = []
+  const seen = new Set()
+  if (typeof html !== 'string' || !html) {
+    return { repos, nextPageUrl: null, isOrgHint: false, recognizedPage: false }
+  }
+
+  const ownerLower = owner.toLowerCase()
+  const isOrgHint = new RegExp(`href=["']/orgs/${owner.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/repositories\\b`, 'i').test(html)
+    || html.includes('"orgReposPageRoute"')
+
+  const liStartRe = /<li\b([^>]*\bitemprop=["']owns["'][^>]*)>/gi
+  const starts = []
+  let m
+  while ((m = liStartRe.exec(html)) !== null) {
+    starts.push({ index: m.index, attrs: m[1] || '', bodyStart: m.index + m[0].length })
+  }
+
+  for (let i = 0; i < starts.length; i++) {
+    const end = i + 1 < starts.length ? starts[i + 1].index : html.length
+    const slice = html.slice(starts[i].bodyStart, end)
+    const liCloseIdx = slice.indexOf('</li>')
+    const block = liCloseIdx === -1 ? slice : slice.slice(0, liCloseIdx)
+
+    const linkMatch = /<a\b[^>]*href=["']\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)["'][^>]*itemprop=["'][^"']*codeRepository[^"']*["'][^>]*>|<a\b[^>]*itemprop=["'][^"']*codeRepository[^"']*["'][^>]*href=["']\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)["'][^>]*>/i.exec(block)
+    if (!linkMatch) continue
+    const repoOwner = linkMatch[1] || linkMatch[3]
+    const repoName = linkMatch[2] || linkMatch[4]
+    if (!repoOwner || !repoName || repoOwner.toLowerCase() !== ownerLower) continue
+    const key = `${repoOwner}/${repoName}`.toLowerCase()
+    if (seen.has(key)) continue
+    seen.add(key)
+
+    const descMatch = /<p\b[^>]*itemprop=["']description["'][^>]*>([\s\S]*?)<\/p>/i.exec(block)
+    const description = descMatch ? (decodeHtmlEntities(descMatch[1]) || null) : null
+    const classMatch = /\bclass=["']([^"']*)["']/i.exec(starts[i].attrs)
+    const liClasses = classMatch ? classMatch[1] : ''
+    const isFork = /\bfork\b/i.test(liClasses) || /\bForked from\b/i.test(block)
+    const isArchived = /\barchived\b/i.test(liClasses) || /\bPublic archive\b/i.test(block)
+    const timeMatch = /<relative-time\b[^>]*datetime=["']([^"']+)["']/i.exec(block)
+    const updatedAt = timeMatch ? timeMatch[1] : null
+
+    repos.push({
+      owner: repoOwner,
+      repo: repoName,
+      slug: `${repoOwner}/${repoName}`,
+      url: `https://github.com/${repoOwner}/${repoName}`,
+      description,
+      isFork,
+      isArchived,
+      updatedAt,
+    })
+  }
+
+  // Fallback: direct `codeRepository` links if GitHub changes `<li>` wrapper attributes.
+  if (repos.length === 0) {
+    const fallbackRe = /<a\b[^>]*href=["']\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)["'][^>]*itemprop=["'][^"']*codeRepository[^"']*["'][^>]*>/gi
+    let fm
+    while ((fm = fallbackRe.exec(html)) !== null) {
+      const repoOwner = fm[1]
+      const repoName = fm[2]
+      if (repoOwner.toLowerCase() !== ownerLower) continue
+      const key = `${repoOwner}/${repoName}`.toLowerCase()
+      if (seen.has(key)) continue
+      seen.add(key)
+      repos.push({
+        owner: repoOwner,
+        repo: repoName,
+        slug: `${repoOwner}/${repoName}`,
+        url: `https://github.com/${repoOwner}/${repoName}`,
+        description: null,
+        isFork: false,
+        isArchived: false,
+        updatedAt: null,
+      })
+    }
+  }
+
+  let nextPageUrl = null
+  const anchorRe = /<a\b[^>]*>/gi
+  let am
+  while ((am = anchorRe.exec(html)) !== null) {
+    const tag = am[0]
+    if (!/\brel=["']next["']/i.test(tag) && !/\bclass=["'][^"']*\bnext_page\b[^"']*["']/i.test(tag)) {
+      continue
+    }
+    const hrefMatch = /\bhref=["']([^"']+)["']/i.exec(tag)
+    if (hrefMatch && hrefMatch[1]) {
+      const decodedHref = hrefMatch[1].replace(/&amp;/g, '&')
+      if (decodedHref.includes('tab=repositories')) {
+        nextPageUrl = decodedHref.startsWith('http') ? decodedHref : `https://github.com${decodedHref}`
+        break
+      }
+    }
+  }
+
+  const recognizedPage = repos.length > 0
+    || html.includes('id="user-repositories-list"')
+    || /doesn.?t have any public repositories yet/i.test(html)
+
+  return { repos, nextPageUrl, isOrgHint, recognizedPage }
+}
+
+/**
+ * Parse a GitHub organization repositories HTML page (`https://github.com/orgs/<owner>/repositories`).
+ *
+ * @param {string} html
+ * @param {string} owner
+ * @returns {{
+ *   repos: Array<{
+ *     owner: string,
+ *     repo: string,
+ *     slug: string,
+ *     url: string,
+ *     description: string | null,
+ *     isFork: boolean,
+ *     isArchived: boolean,
+ *     updatedAt: string | null,
+ *   }>,
+ *   pageCount: number,
+ *   recognizedPage: boolean,
+ * }}
+ */
+export function parseGitHubOrgReposHtml(html, owner) {
+  const repos = []
+  if (typeof html !== 'string' || !html) {
+    return { repos, pageCount: 0, recognizedPage: false }
+  }
+
+  const scriptRe = /<script\b[^>]*data-target=["']react-app\.embeddedData["'][^>]*>([\s\S]*?)<\/script>/gi
+  let match
+  while ((match = scriptRe.exec(html)) !== null) {
+    try {
+      const parsed = JSON.parse(match[1])
+      const route = parsed?.payload?.orgReposPageRoute
+      if (!route || !Array.isArray(route.repositories)) continue
+      const seen = new Set()
+      for (const entry of route.repositories) {
+        const repoName = typeof entry?.name === 'string' ? entry.name.trim() : ''
+        const repoOwner = typeof entry?.owner === 'string' && entry.owner.trim() ? entry.owner.trim() : owner
+        if (!repoName) continue
+        const key = `${repoOwner}/${repoName}`.toLowerCase()
+        if (seen.has(key)) continue
+        seen.add(key)
+        const typeStr = typeof entry?.type === 'string' ? entry.type : ''
+        repos.push({
+          owner: repoOwner,
+          repo: repoName,
+          slug: `${repoOwner}/${repoName}`,
+          url: `https://github.com/${repoOwner}/${repoName}`,
+          description: typeof entry?.description === 'string' && entry.description.trim() ? entry.description.trim() : null,
+          isFork: Boolean(entry?.isFork),
+          isArchived: Boolean(entry?.isArchived || /archive/i.test(typeStr)),
+          updatedAt: typeof entry?.lastUpdated?.timestamp === 'string' ? entry.lastUpdated.timestamp : null,
+        })
+      }
+      const pageCount = Number.isInteger(route.pageCount) && route.pageCount > 0 ? route.pageCount : 1
+      return { repos, pageCount, recognizedPage: true }
+    } catch {
+      // try next embeddedData script block
+    }
+  }
+
+  return { repos, pageCount: 0, recognizedPage: false }
+}
+
+/**
+ * List public repositories owned by a GitHub user or organization.
+ * Prefers GitHub web pages (immune to shared-IP unauthenticated REST API rate limits)
+ * and falls back to the GitHub REST API only if HTML retrieval/parsing fails.
+ *
+ * @param {string} owner
+ * @param {{ fetchImpl?: typeof fetch, timeoutMs?: number, maxPages?: number }} [options]
+ */
+export async function listGitHubOwnerRepos(owner, options = {}) {
+  const fetchFn = options.fetchImpl ?? globalThis.fetch
+  const timeoutMs = typeof options.timeoutMs === 'number' && options.timeoutMs > 0 ? options.timeoutMs : 12000
+  const maxPages = typeof options.maxPages === 'number' && options.maxPages > 0 ? options.maxPages : 5
+
+  if (typeof fetchFn !== 'function') {
+    return { ok: false, notFound: false, repos: [], truncated: false, reason: 'fetch unavailable' }
+  }
+
+  const htmlHeaders = {
+    'user-agent': 'dsh-plugin-sources',
+    'accept': 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.8',
+    'accept-language': 'en-US,en;q=0.9',
+  }
+
+  const encodedOwner = encodeURIComponent(owner)
+  let webFailureReason = null
+
+  async function fetchOrgPages() {
+    const firstUrl = `https://github.com/orgs/${encodedOwner}/repositories`
+    const firstRes = await fetchWithTimeout(fetchFn, firstUrl, { method: 'GET', headers: htmlHeaders, redirect: 'follow' }, timeoutMs)
+    if (!firstRes.ok) return null
+    const firstHtml = await firstRes.text()
+    const firstParsed = parseGitHubOrgReposHtml(firstHtml, owner)
+    if (!firstParsed.recognizedPage) return null
+
+    const collected = [...firstParsed.repos]
+    const seen = new Set(collected.map(r => r.slug.toLowerCase()))
+    const totalPages = Math.min(firstParsed.pageCount, maxPages)
+
+    for (let page = 2; page <= totalPages; page++) {
+      const pageUrl = `${firstUrl}?page=${page}`
+      const pageRes = await fetchWithTimeout(fetchFn, pageUrl, { method: 'GET', headers: htmlHeaders, redirect: 'follow' }, timeoutMs)
+      if (!pageRes.ok) break
+      const parsed = parseGitHubOrgReposHtml(await pageRes.text(), owner)
+      for (const r of parsed.repos) {
+        const key = r.slug.toLowerCase()
+        if (seen.has(key)) continue
+        seen.add(key)
+        collected.push(r)
+      }
+    }
+
+    return {
+      ok: true,
+      notFound: false,
+      repos: collected,
+      truncated: firstParsed.pageCount > maxPages,
+      reason: null,
+    }
+  }
+
+  try {
+    const firstUrl = `https://github.com/${encodedOwner}?tab=repositories`
+    const firstRes = await fetchWithTimeout(fetchFn, firstUrl, { method: 'GET', headers: htmlHeaders, redirect: 'follow' }, timeoutMs)
+    if (firstRes.status === 404) {
+      return { ok: false, notFound: true, repos: [], truncated: false, reason: `GitHub account "${owner}" not found (HTTP 404)` }
+    }
+    if (firstRes.ok) {
+      const html = await firstRes.text()
+      const finalUrl = typeof firstRes.url === 'string' ? firstRes.url : ''
+      const parsed = parseGitHubUserReposHtml(html, owner)
+
+      // Organizations redirect `/{org}?tab=repositories` to `/{org}` without the user repo list.
+      const redirectedAwayFromTab = Boolean(finalUrl && !finalUrl.includes('tab=repositories'))
+      if (parsed.isOrgHint || (redirectedAwayFromTab && parsed.repos.length === 0)) {
+        const orgResult = await fetchOrgPages()
+        if (orgResult) return orgResult
+      }
+
+      if (parsed.recognizedPage) {
+        const collected = [...parsed.repos]
+        const seen = new Set(collected.map(r => r.slug.toLowerCase()))
+        let nextUrl = parsed.nextPageUrl
+        let page = 1
+        while (nextUrl && page < maxPages) {
+          page += 1
+          const pageRes = await fetchWithTimeout(fetchFn, nextUrl, { method: 'GET', headers: htmlHeaders, redirect: 'follow' }, timeoutMs)
+          if (!pageRes.ok) break
+          const pageParsed = parseGitHubUserReposHtml(await pageRes.text(), owner)
+          for (const r of pageParsed.repos) {
+            const key = r.slug.toLowerCase()
+            if (seen.has(key)) continue
+            seen.add(key)
+            collected.push(r)
+          }
+          nextUrl = pageParsed.nextPageUrl
+        }
+        return {
+          ok: true,
+          notFound: false,
+          repos: collected,
+          truncated: Boolean(nextUrl),
+          reason: null,
+        }
+      }
+      webFailureReason = 'Unexpected GitHub HTML layout'
+    } else {
+      webFailureReason = `GitHub HTTP ${firstRes.status}`
+    }
+  } catch (error) {
+    const isAbort = error && typeof error === 'object' && error.name === 'AbortError'
+    webFailureReason = isAbort ? `Timed out after ${timeoutMs}ms` : (error instanceof Error ? error.message : String(error))
+  }
+
+  // Fallback: GitHub REST API (subject to unauthenticated IP rate limits).
+  try {
+    const apiUrl = `https://api.github.com/users/${encodedOwner}/repos?per_page=100&type=owner&sort=updated`
+    const apiRes = await fetchWithTimeout(
+      fetchFn,
+      apiUrl,
+      {
+        method: 'GET',
+        headers: {
+          'user-agent': 'dsh-plugin-sources',
+          'accept': 'application/vnd.github+json',
+        },
+      },
+      timeoutMs,
+    )
+    if (apiRes.status === 404) {
+      return { ok: false, notFound: true, repos: [], truncated: false, reason: `GitHub account "${owner}" not found (HTTP 404)` }
+    }
+    if (apiRes.status === 403 || apiRes.status === 429) {
+      return { ok: false, notFound: false, repos: [], truncated: false, reason: `GitHub API rate limit exceeded (${webFailureReason ?? `HTTP ${apiRes.status}`})` }
+    }
+    if (!apiRes.ok) {
+      return { ok: false, notFound: false, repos: [], truncated: false, reason: webFailureReason ?? `GitHub API HTTP ${apiRes.status}` }
+    }
+    const list = await apiRes.json()
+    if (!Array.isArray(list)) {
+      return { ok: false, notFound: false, repos: [], truncated: false, reason: webFailureReason ?? 'Unexpected GitHub API response' }
+    }
+    const repos = []
+    for (const entry of list) {
+      if (!entry || typeof entry.name !== 'string') continue
+      const repoOwner = typeof entry.owner?.login === 'string' ? entry.owner.login : owner
+      repos.push({
+        owner: repoOwner,
+        repo: entry.name,
+        slug: `${repoOwner}/${entry.name}`,
+        url: typeof entry.html_url === 'string' ? entry.html_url : `https://github.com/${repoOwner}/${entry.name}`,
+        description: typeof entry.description === 'string' && entry.description.trim() ? entry.description.trim() : null,
+        isFork: Boolean(entry.fork),
+        isArchived: Boolean(entry.archived),
+        updatedAt: typeof entry.pushed_at === 'string' ? entry.pushed_at : (typeof entry.updated_at === 'string' ? entry.updated_at : null),
+      })
+    }
+    return { ok: true, notFound: false, repos, truncated: list.length >= 100, reason: null }
+  } catch (error) {
+    const isAbort = error && typeof error === 'object' && error.name === 'AbortError'
+    const apiReason = isAbort ? `Timed out after ${timeoutMs}ms` : (error instanceof Error ? error.message : String(error))
+    return { ok: false, notFound: false, repos: [], truncated: false, reason: webFailureReason ?? apiReason }
+  }
+}
+
+/**
+ * Probe one GitHub repository's HEAD `package.json` to determine whether it is a DSH bundle
+ * (`dsh.bundle.patch`), and if so fetch its optional localized display metadata and icon.
+ *
+ * @param {{
+ *   owner: string,
+ *   repo: string,
+ *   slug: string,
+ *   url: string,
+ *   description?: string | null,
+ *   isFork?: boolean,
+ *   isArchived?: boolean,
+ *   updatedAt?: string | null,
+ * }} repoInfo
+ * @param {{ fetchImpl?: typeof fetch, timeoutMs?: number }} [options]
+ */
+export async function probeGitHubRepoBundle(repoInfo, options = {}) {
+  const fetchFn = options.fetchImpl ?? globalThis.fetch
+  const timeoutMs = typeof options.timeoutMs === 'number' && options.timeoutMs > 0 ? options.timeoutMs : 8000
+  if (!repoInfo?.slug || typeof fetchFn !== 'function') return null
+
+  const rawBase = `https://raw.githubusercontent.com/${repoInfo.slug}/HEAD/`
+  const rawHeaders = { 'user-agent': 'dsh-plugin-sources' }
+
+  let pkg
+  try {
+    const res = await fetchWithTimeout(fetchFn, `${rawBase}package.json`, { method: 'GET', headers: rawHeaders }, timeoutMs)
+    if (!res.ok) return null
+    pkg = await res.json()
+  } catch {
+    return null
+  }
+
+  if (!pkg || typeof pkg !== 'object' || Array.isArray(pkg)) return null
+  const packageName = typeof pkg.name === 'string' ? pkg.name.trim() : ''
+  const bundlePatch = typeof pkg.dsh?.bundle?.patch === 'string' ? pkg.dsh.bundle.patch.trim() : ''
+  if (!packageName || !bundlePatch) return null
+
+  // Resolve optional locale JSON paths from `exports['./locale/*.json']` (default `locale/*.json`).
+  let localeTemplate = 'locale/*.json'
+  const exportedLocale = pkg.exports && typeof pkg.exports === 'object' ? pkg.exports['./locale/*.json'] : null
+  if (typeof exportedLocale === 'string' && exportedLocale.includes('*')) {
+    const probe = sanitizePackageRelPath(exportedLocale.replace('*', 'en'))
+    if (probe) {
+      localeTemplate = exportedLocale.trim().replace(/^\.\//, '')
+    }
+  }
+
+  async function readLocaleMeta(lang) {
+    const rel = sanitizePackageRelPath(localeTemplate.replace('*', lang))
+    if (!rel) return null
+    try {
+      const res = await fetchWithTimeout(fetchFn, `${rawBase}${rel}`, { method: 'GET', headers: rawHeaders }, timeoutMs)
+      if (!res.ok) return null
+      const data = await res.json()
+      const meta = data?.meta
+      if (!meta || typeof meta !== 'object') return null
+      return {
+        title: typeof meta.title === 'string' && meta.title.trim() ? meta.title.trim() : null,
+        description: typeof meta.description === 'string' && meta.description.trim() ? meta.description.trim() : null,
+      }
+    } catch {
+      return null
+    }
+  }
+
+  async function readIconDataUrl() {
+    const rawIconPath = typeof pkg.icon === 'string'
+      ? pkg.icon
+      : (pkg.exports && typeof pkg.exports === 'object' && typeof pkg.exports['./icon'] === 'string'
+          ? pkg.exports['./icon']
+          : null)
+    const rel = sanitizePackageRelPath(rawIconPath)
+    if (!rel) return null
+    const dotIdx = rel.lastIndexOf('.')
+    const ext = dotIdx === -1 ? '' : rel.slice(dotIdx).toLowerCase()
+    const mime = ICON_MIME_TYPES[ext]
+    if (!mime) return null
+    try {
+      const res = await fetchWithTimeout(fetchFn, `${rawBase}${rel}`, { method: 'GET', headers: rawHeaders }, timeoutMs)
+      if (!res.ok) return null
+      const bytes = new Uint8Array(await res.arrayBuffer())
+      if (bytes.byteLength === 0 || bytes.byteLength > MAX_DISCOVERED_ICON_BYTES) return null
+      if (mime === 'image/svg+xml') {
+        const text = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('utf8')
+        if (!isSafeSvgContent(text)) return null
+      }
+      const b64 = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('base64')
+      return `data:${mime};base64,${b64}`
+    } catch {
+      return null
+    }
+  }
+
+  const [zhMeta, enMeta, iconDataUrl] = await Promise.all([
+    readLocaleMeta('zh'),
+    readLocaleMeta('en'),
+    readIconDataUrl(),
+  ])
+
+  const titleMap = {}
+  if (enMeta?.title) titleMap.en = enMeta.title
+  if (zhMeta?.title) titleMap.zh = zhMeta.title
+  const descMap = {}
+  if (enMeta?.description) descMap.en = enMeta.description
+  if (zhMeta?.description) descMap.zh = zhMeta.description
+
+  const meta = {}
+  if (Object.keys(titleMap).length > 0) meta.title = titleMap
+  if (Object.keys(descMap).length > 0) meta.description = descMap
+  if (iconDataUrl) meta.icon = iconDataUrl
+
+  const version = typeof pkg.version === 'string' && pkg.version.trim() ? pkg.version.trim() : null
+  const description = typeof pkg.description === 'string' && pkg.description.trim()
+    ? pkg.description.trim()
+    : (repoInfo.description ?? null)
+  const enginesDsh = typeof pkg.engines?.dsh === 'string' && pkg.engines.dsh.trim() ? pkg.engines.dsh.trim() : null
+
+  return {
+    packageName,
+    version,
+    description,
+    enginesDsh,
+    meta: Object.keys(meta).length > 0 ? meta : null,
+    owner: repoInfo.owner,
+    repo: repoInfo.repo,
+    slug: repoInfo.slug,
+    url: repoInfo.url,
+    installSpec: `github:${repoInfo.slug}`,
+    isFork: Boolean(repoInfo.isFork),
+    isArchived: Boolean(repoInfo.isArchived),
+    updatedAt: repoInfo.updatedAt ?? null,
+  }
+}
+
+/**
+ * Prioritize DSH-likely repositories first so large GitHub accounts probe plugin repos
+ * before hitting `maxReposPerOwner`.
+ *
+ * @template T
+ * @param {readonly T[]} repos
+ * @returns {T[]}
+ */
+function rankCandidateRepos(repos) {
+  const score = (r) => {
+    const hinted = DSH_REPO_HINT_RE.test(r.repo) || (r.description ? DSH_REPO_HINT_RE.test(r.description) : false)
+    if (!r.isArchived && hinted) return 0
+    if (!r.isArchived && !r.isFork) return 1
+    if (!r.isArchived && r.isFork) return 2
+    return 3
+  }
+  return [...repos].sort((a, b) => score(a) - score(b))
+}
+
+/**
+ * Discover all public DSH plugin bundles across one or more GitHub user/organization accounts.
+ *
+ * @param {readonly string[]} owners
+ * @param {{
+ *   fetchImpl?: typeof fetch,
+ *   timeoutMs?: number,
+ *   maxPages?: number,
+ *   maxReposPerOwner?: number,
+ *   concurrency?: number,
+ * }} [options]
+ */
+export async function discoverGitHubOwnerPlugins(owners, options = {}) {
+  const maxReposPerOwner = typeof options.maxReposPerOwner === 'number' && options.maxReposPerOwner > 0
+    ? options.maxReposPerOwner
+    : 60
+  const concurrency = typeof options.concurrency === 'number' && options.concurrency > 0 ? options.concurrency : 6
+
+  const normalizedOwners = []
+  const seenOwners = new Set()
+  for (const raw of Array.isArray(owners) ? owners : []) {
+    if (typeof raw !== 'string') continue
+    const trimmed = raw.trim()
+    if (!trimmed) continue
+    const lower = trimmed.toLowerCase()
+    if (seenOwners.has(lower)) continue
+    seenOwners.add(lower)
+    normalizedOwners.push(trimmed)
+  }
+
+  if (normalizedOwners.length === 0) {
+    return {
+      scannedAt: new Date().toISOString(),
+      owners: [],
+      scannedRepos: 0,
+      totalRepos: 0,
+      truncated: false,
+      ownerErrors: [],
+      plugins: [],
+    }
+  }
+
+  const ownerErrors = []
+  const candidates = []
+  const seenSlugs = new Set()
+  let totalRepos = 0
+  let truncated = false
+
+  for (const owner of normalizedOwners) {
+    const listed = await listGitHubOwnerRepos(owner, options)
+    if (!listed.ok) {
+      ownerErrors.push({ owner, reason: listed.reason ?? 'Failed to list repositories' })
+      continue
+    }
+    totalRepos += listed.repos.length
+    if (listed.truncated) truncated = true
+
+    const ranked = rankCandidateRepos(listed.repos)
+    if (ranked.length > maxReposPerOwner) truncated = true
+    for (const repo of ranked.slice(0, maxReposPerOwner)) {
+      const key = repo.slug.toLowerCase()
+      if (seenSlugs.has(key)) continue
+      seenSlugs.add(key)
+      candidates.push(repo)
+    }
+  }
+
+  const probed = await mapWithConcurrency(candidates, concurrency, repo => probeGitHubRepoBundle(repo, options))
+  const plugins = probed.filter(Boolean)
+
+  plugins.sort((a, b) => {
+    if (a.isArchived !== b.isArchived) return a.isArchived ? 1 : -1
+    if (a.isFork !== b.isFork) return a.isFork ? 1 : -1
+    return a.packageName.localeCompare(b.packageName)
+  })
+
+  return {
+    scannedAt: new Date().toISOString(),
+    owners: normalizedOwners,
+    scannedRepos: candidates.length,
+    totalRepos,
+    truncated,
+    ownerErrors,
+    plugins,
+  }
+}
+
+/**
+ * Annotate discovered GitHub DSH plugins with live installation/enablement status
+ * against the profile's current bundles and classified source items.
+ *
+ * @param {readonly any[]} discoveredPlugins
+ * @param {readonly any[]} bundles - Output from `pluginManager.listBundles()`
+ * @param {readonly any[]} [reportItems] - Output items from `buildPluginSourcesReport()`
+ */
+export function annotateDiscoveredPlugins(discoveredPlugins, bundles, reportItems = []) {
+  const byPackageName = new Map()
+  for (const bundle of Array.isArray(bundles) ? bundles : []) {
+    if (!bundle || typeof bundle.name !== 'string') continue
+    if (bundle.installed !== true && bundle.availability !== 'installation') continue
+    byPackageName.set(bundle.name, {
+      name: bundle.name,
+      enabled: Boolean(bundle.enabled),
+      version: bundle.version ?? null,
+      availability: bundle.availability ?? 'profile',
+      installMethod: detectInstallMethod(bundle.source),
+      readOnlyReason: typeof bundle.readOnlyReason === 'string' ? bundle.readOnlyReason : null,
+      errorCode: bundle.error?.code ?? null,
+    })
+  }
+
+  const byGitHubSlug = new Map()
+  for (const item of Array.isArray(reportItems) ? reportItems : []) {
+    if (item?.github?.slug) {
+      byGitHubSlug.set(item.github.slug.toLowerCase(), {
+        name: item.name,
+        enabled: Boolean(item.enabled),
+        version: item.version ?? null,
+        availability: item.availability ?? 'profile',
+        installMethod: item.installMethod ?? null,
+        readOnlyReason: typeof item.readOnlyReason === 'string' ? item.readOnlyReason : null,
+        errorCode: item.errorCode ?? null,
+      })
+    }
+  }
+
+  return (Array.isArray(discoveredPlugins) ? discoveredPlugins : []).map((plugin) => {
+    const match = byPackageName.get(plugin.packageName)
+      ?? byGitHubSlug.get(String(plugin.slug || '').toLowerCase())
+      ?? null
+    return {
+      ...plugin,
+      installed: Boolean(match),
+      enabled: Boolean(match?.enabled),
+      installedName: match?.name ?? null,
+      installedVersion: match?.version ?? null,
+      installedMethod: match?.installMethod ?? null,
+      readOnlyReason: match?.readOnlyReason ?? null,
+      errorCode: match?.errorCode ?? null,
+    }
+  })
+}

@@ -11,6 +11,7 @@ Adds a **Sources** tab on the DeepSeek Harness **Plugins** page and prominent so
   - Highlights updatable cards with an **Updates** filter pill and supports in-place updates (using native `pluginManager.updateBundle` with rollback for registry & commit-pinned Git bundles, and pinned-commit upgrades for tag/branch GitHub installs).
   - Surfaces a **Reload** button for locally linked plugins only when their files on disk have actually changed since loading.
 - **In-tab personal GitHub owner setup**: click **Set owners** directly inside the **Sources** tab to save `ownOwners` to your profile configuration — useful on machines where your own plugins are installed via `github:<owner>/<repo>` rather than local `link:` paths.
+- **Automatic GitHub account plugin discovery & one-click install**: once your GitHub account(s) are set (or auto-detected), automatically scans your public repositories (personal accounts and organizations, without depending on unauthenticated GitHub REST API rate limits), detects every DSH bundle (`dsh.bundle.patch`), displays localized titles, descriptions, and icons, and lets you click **Install** directly through DSH's native install dialog without copying install specs.
 
 ## Install
 
@@ -25,7 +26,7 @@ github:SZC1024/dsh-plugin-sources
 Pin a tag or full commit to keep reinstalls reproducible:
 
 ```
-github:SZC1024/dsh-plugin-sources#v1.2.0
+github:SZC1024/dsh-plugin-sources#v1.3.0
 ```
 
 From a local checkout, enter the absolute directory path. The installed copy is a link, so later edits take effect when the plugin reloads.

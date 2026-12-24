@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Plugin sources",
-    "description": "Adds a Sources tab on the Plugins page and source badges on plugin detail pages, grouping installed plugins into My repos, Local only, Public community, and Official bundles. Automatically checks npm, public GitHub repositories, and official add-ons for updates with one-click in-place upgrades, shows Reload for local linked plugins only when disk files changed, and lets you configure your GitHub owner handle(s) directly in the tab."
+    "description": "Adds a Sources tab on the Plugins page and source badges on plugin detail pages, grouping installed plugins into My repos, Local only, Public community, and Official bundles. Automatically discovers all public DSH plugin repositories under your configured GitHub account(s) for one-click installation, checks npm, public GitHub repositories, and official add-ons for updates with in-place upgrades, and shows Reload for local linked plugins only when disk files changed."
   }
 }
