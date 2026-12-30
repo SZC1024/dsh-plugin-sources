@@ -15,7 +15,9 @@ import {
   detectInstallMethod,
   discoverGitHubOwnerPlugins,
   extractLocalPath,
+  fetchGitHubRepoTextFile,
   listGitHubOwnerRepos,
+  parseGitHubBlobHtml,
   parseGitHubOrgReposHtml,
   parseGitHubRef,
   parseGitHubUserReposHtml,
@@ -24,6 +26,7 @@ import {
   parseOwnersInput,
   parseSemver,
   probeGitHubRepoBundle,
+  probeGitHubRepoBundleDetailed,
   pullLocalGitRepo,
   readGitOriginUrl,
   readLocalGitInfo,
@@ -1203,4 +1206,281 @@ test('Host check-github and pull-local endpoints support locally linked GitHub c
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
+})
+
+function makeBlobHtml(lines, shape = 'styled') {
+  const payload = shape === 'legacy'
+    ? { blob: { rawLines: lines } }
+    : { 'codeViewBlobLayoutRoute.StyledBlob': { rawLines: lines } }
+  return `<html><script type="application/json" data-target="react-app.embeddedData">${JSON.stringify({ payload })}</script></html>`
+}
+
+test('parseGitHubBlobHtml extracts rawLines from StyledBlob and legacy blob payloads', () => {
+  assert.equal(parseGitHubBlobHtml(makeBlobHtml(['{', '  "name": "demo"', '}'], 'styled')), '{\n  "name": "demo"\n}')
+  assert.equal(parseGitHubBlobHtml(makeBlobHtml(['line1', 'line2'], 'legacy')), 'line1\nline2')
+  assert.equal(parseGitHubBlobHtml('<html><body>no embedded data</body></html>'), null)
+})
+
+test('fetchGitHubRepoTextFile falls back to github.com blob on raw failure, distinguishes 404 vs error, and retries raw when blob fails', async () => {
+  // 1. raw.githubusercontent.com fails (network error / timeout) -> falls back to github.com/blob
+  let fallbackNotified = false
+  const seenUrls = []
+  const viaBlob = await fetchGitHubRepoTextFile('SZC1024/dsh-demo', 'HEAD', 'package.json', {
+    expectJson: true,
+    onFallbackToBlob: () => { fallbackNotified = true },
+    fetchImpl: async (url) => {
+      const u = String(url)
+      seenUrls.push(u)
+      if (u.startsWith('https://raw.githubusercontent.com/')) {
+        throw new Error('connect ETIMEDOUT')
+      }
+      if (u === 'https://github.com/SZC1024/dsh-demo/blob/HEAD/package.json') {
+        return new Response(makeBlobHtml(['{"name":"@local/dsh-demo","version":"1.0.0"}']), { status: 200 })
+      }
+      return new Response('Not Found', { status: 404 })
+    },
+  })
+  assert.equal(viaBlob.status, 'ok')
+  assert.equal(viaBlob.source, 'blob')
+  assert.equal(fallbackNotified, true)
+  assert.deepEqual(JSON.parse(viaBlob.text), { name: '@local/dsh-demo', version: '1.0.0' })
+  assert.equal(seenUrls.length, 2)
+
+  // 2. Authoritative 404 from raw does NOT trigger blob fallback
+  let calls404 = 0
+  const notFound = await fetchGitHubRepoTextFile('SZC1024/no-pkg', 'HEAD', 'package.json', {
+    fetchImpl: async () => {
+      calls404 += 1
+      return new Response('Not Found', { status: 404 })
+    },
+  })
+  assert.equal(notFound.status, 'not-found')
+  assert.equal(calls404, 1)
+
+  // 3. Captive portal HTML 200 on raw when expectJson=true falls back to blob
+  const captiveFallback = await fetchGitHubRepoTextFile('SZC1024/dsh-demo', 'HEAD', 'package.json', {
+    expectJson: true,
+    fetchImpl: async (url) => {
+      if (String(url).startsWith('https://raw.githubusercontent.com/')) {
+        return new Response('<!DOCTYPE html><html><body>Captive Portal</body></html>', { status: 200 })
+      }
+      return new Response(makeBlobHtml(['{"name":"@local/dsh-demo"}']), { status: 200 })
+    },
+  })
+  assert.equal(captiveFallback.status, 'ok')
+  assert.equal(captiveFallback.source, 'blob')
+
+  // 4. Persistent failure on both raw and blob retries raw once and returns status=error (never not-found)
+  let rawCalls = 0
+  const hardErr = await fetchGitHubRepoTextFile('SZC1024/flaky', 'HEAD', 'package.json', {
+    fetchImpl: async (url) => {
+      if (String(url).startsWith('https://raw.githubusercontent.com/')) {
+        rawCalls += 1
+        return new Response('Bad Gateway', { status: 502 })
+      }
+      return new Response('Service Unavailable', { status: 503 })
+    },
+  })
+  assert.equal(hardErr.status, 'error')
+  assert.equal(rawCalls, 2)
+  assert.match(hardErr.reason, /502/)
+})
+
+test('probeGitHubRepoBundleDetailed and discoverGitHubOwnerPlugins fall back to blob and surface unrecovered probeErrors', async () => {
+  const validSvg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 36 36"><circle cx="18" cy="18" r="10"/></svg>'
+  const userHtml = `
+    <div id="user-repositories-list">
+      <li class="public source" itemprop="owns"><a href="/SZC1024/dsh-ok" itemprop="name codeRepository">dsh-ok</a></li>
+      <li class="public source" itemprop="owns"><a href="/SZC1024/dsh-broken" itemprop="name codeRepository">dsh-broken</a></li>
+      <li class="public source" itemprop="owns"><a href="/SZC1024/non-plugin" itemprop="name codeRepository">non-plugin</a></li>
+    </div>
+  `
+  const pkgOk = JSON.stringify({
+    name: '@local/dsh-ok',
+    version: '1.0.0',
+    exports: { './locale/*.json': './locale/*.json', './icon': './icon.svg' },
+    dsh: { bundle: { patch: './cordis.patch.yml' } },
+  })
+  const zhOk = JSON.stringify({ meta: { title: '正常插件', description: '通过 blob 回退获取' } })
+
+  // All raw.githubusercontent.com requests fail; dsh-ok & non-plugin recover via github.com/blob while dsh-broken fails on both
+  const blobUrlsHit = []
+  const disc = await discoverGitHubOwnerPlugins(['SZC1024'], {
+    concurrency: 1,
+    fetchImpl: async (url) => {
+      const u = String(url)
+      if (u === 'https://github.com/SZC1024?tab=repositories') {
+        return new Response(userHtml, { status: 200 })
+      }
+      if (u.startsWith('https://raw.githubusercontent.com/')) {
+        throw new Error('raw timeout')
+      }
+      if (u.includes('/blob/HEAD/')) {
+        blobUrlsHit.push(u)
+        if (u.endsWith('/SZC1024/dsh-ok/blob/HEAD/package.json')) return new Response(makeBlobHtml(pkgOk.split('\n')), { status: 200 })
+        if (u.endsWith('/SZC1024/dsh-ok/blob/HEAD/locale/zh.json')) return new Response(makeBlobHtml([zhOk]), { status: 200 })
+        if (u.endsWith('/SZC1024/dsh-ok/blob/HEAD/icon.svg')) return new Response(makeBlobHtml([validSvg]), { status: 200 })
+        if (u.endsWith('/SZC1024/dsh-ok/blob/HEAD/locale/en.json')) return new Response('Not Found', { status: 404 })
+        if (u.endsWith('/SZC1024/non-plugin/blob/HEAD/package.json')) return new Response('Not Found', { status: 404 })
+        if (u.endsWith('/SZC1024/dsh-broken/blob/HEAD/package.json')) return new Response('Gateway Timeout', { status: 504 })
+      }
+      return new Response('Not Found', { status: 404 })
+    },
+  })
+
+  assert.equal(disc.ownerErrors.length, 0)
+  assert.equal(disc.plugins.length, 1)
+  assert.equal(disc.plugins[0].packageName, '@local/dsh-ok')
+  assert.equal(disc.plugins[0].meta?.title?.zh, '正常插件')
+  assert.match(disc.plugins[0].meta?.icon ?? '', /^data:image\/svg\+xml;base64,/)
+  assert.equal(disc.failedRepos, 1)
+  assert.equal(disc.probeErrors.length, 1)
+  assert.equal(disc.probeErrors[0].slug, 'SZC1024/dsh-broken')
+  assert.ok(blobUrlsHit.length >= 4)
+
+  // Detailed helper distinguishes not-bundle vs error cleanly
+  const errDetail = await probeGitHubRepoBundleDetailed(
+    { owner: 'SZC1024', repo: 'down', slug: 'SZC1024/down', url: 'https://github.com/SZC1024/down' },
+    { fetchImpl: async () => { throw new Error('network reset') } },
+  )
+  assert.equal(errDetail.status, 'error')
+  assert.match(errDetail.reason, /network reset/)
+})
+
+test('checkGitHubUpdate falls back to github.com blob on raw failure and refuses when post-tag HEAD package.json cannot be read', async () => {
+  const shaOld = '1111111111111111111111111111111111111111'
+  const shaHead = '2222222222222222222222222222222222222222'
+  const refsPostTag = Buffer.concat([
+    pktLine('# service=git-upload-pack'),
+    Buffer.from('0000', 'ascii'),
+    pktLine(`${shaHead} HEAD\0symref=HEAD:refs/heads/main`),
+    pktLine(`${shaOld} refs/tags/v1.0.0`),
+    Buffer.from('0000', 'ascii'),
+  ])
+
+  // Raw fails, blob succeeds -> detects version bump on HEAD
+  const viaBlob = await checkGitHubUpdate(
+    { slug: 'SZC1024/dsh-post-tag', installedVersion: '1.0.0', installedCommit: shaOld },
+    {
+      fetchImpl: async (url) => {
+        const u = String(url)
+        if (u.includes('info/refs')) return new Response(refsPostTag, { status: 200 })
+        if (u.startsWith('https://raw.githubusercontent.com/')) throw new Error('ETIMEDOUT')
+        if (u === `https://github.com/SZC1024/dsh-post-tag/blob/${shaHead}/package.json`) {
+          return new Response(makeBlobHtml(['{"name":"@local/dsh-post-tag","version":"1.1.0"}']), { status: 200 })
+        }
+        return new Response('Not Found', { status: 404 })
+      },
+    },
+  )
+  assert.equal(viaBlob.status, 'available')
+  assert.equal(viaBlob.latestVersion, '1.1.0')
+  assert.equal(viaBlob.targetSpec, `github:SZC1024/dsh-post-tag#${shaHead}`)
+
+  // Both raw and blob fail on post-tag HEAD -> refuses instead of falsely claiming latest
+  const refusedPostTag = await checkGitHubUpdate(
+    { slug: 'SZC1024/dsh-post-tag', installedVersion: '1.0.0', installedCommit: shaOld },
+    {
+      fetchImpl: async (url) => {
+        if (String(url).includes('info/refs')) return new Response(refsPostTag, { status: 200 })
+        throw new Error('offline')
+      },
+    },
+  )
+  assert.equal(refusedPostTag.status, 'refused')
+  assert.match(refusedPostTag.reason, /offline/)
+})
+
+test('Host discover endpoint does NOT cache partial/failed probe results', async () => {
+  clearDiscoveryCache()
+  const routes = new Map()
+  let calls = 0
+
+  const mockScope = {
+    connection: {
+      fetch: {
+        register(route) {
+          routes.set(route.path, route)
+          return () => {}
+        },
+      },
+    },
+    effect(fn) { return fn() },
+  }
+  const mockCtx = {
+    fiber: { entry: { id: 'include:plugin-sources' } },
+    get() { return undefined },
+    pluginManager: { async listBundles() { return [] } },
+    on() { return () => {} },
+    inject(_deps, cb) { cb(mockScope) },
+  }
+
+  apply(mockCtx, {
+    ownOwners: ['SZC1024'],
+    _discoverImpl: async (owners) => {
+      calls += 1
+      if (calls === 1) {
+        return {
+          scannedAt: '2026-12-30T00:00:00.000Z',
+          owners,
+          scannedRepos: 4,
+          totalRepos: 4,
+          failedRepos: 2,
+          truncated: false,
+          ownerErrors: [],
+          probeErrors: [
+            { owner: 'SZC1024', repo: 'dsh-a', slug: 'SZC1024/dsh-a', reason: 'Timed out' },
+            { owner: 'SZC1024', repo: 'dsh-b', slug: 'SZC1024/dsh-b', reason: 'Timed out' },
+          ],
+          plugins: [],
+        }
+      }
+      return {
+        scannedAt: '2026-12-30T00:00:05.000Z',
+        owners,
+        scannedRepos: 4,
+        totalRepos: 4,
+        failedRepos: 0,
+        truncated: false,
+        ownerErrors: [],
+        probeErrors: [],
+        plugins: [
+          {
+            packageName: '@local/dsh-a',
+            version: '1.0.0',
+            description: 'Plugin A',
+            enginesDsh: '>=0.3.0-rc.1 <0.4.0-0',
+            meta: null,
+            owner: 'SZC1024',
+            repo: 'dsh-a',
+            slug: 'SZC1024/dsh-a',
+            url: 'https://github.com/SZC1024/dsh-a',
+            installSpec: 'github:SZC1024/dsh-a',
+            isFork: false,
+            isArchived: false,
+            updatedAt: null,
+          },
+        ],
+      }
+    },
+  })
+
+  // First call had probeErrors -> must NOT be cached
+  const r1 = await (await routes.get(DISCOVER_GITHUB_PATH).fetch(new Request('http://localhost' + DISCOVER_GITHUB_PATH))).json()
+  assert.equal(calls, 1)
+  assert.equal(r1.failedRepos, 2)
+  assert.equal(r1.cached, false)
+
+  // Second call re-runs discovery and gets the complete result
+  const r2 = await (await routes.get(DISCOVER_GITHUB_PATH).fetch(new Request('http://localhost' + DISCOVER_GITHUB_PATH))).json()
+  assert.equal(calls, 2)
+  assert.equal(r2.failedRepos, 0)
+  assert.equal(r2.plugins.length, 1)
+  assert.equal(r2.cached, false)
+
+  // Third call hits cache now that the result is clean
+  const r3 = await (await routes.get(DISCOVER_GITHUB_PATH).fetch(new Request('http://localhost' + DISCOVER_GITHUB_PATH))).json()
+  assert.equal(calls, 2)
+  assert.equal(r3.cached, true)
+  clearDiscoveryCache()
 })

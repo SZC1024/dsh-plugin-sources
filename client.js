@@ -152,6 +152,8 @@ window.__ModuleLoader__.load({
         discoverSummaryNone: '未发现公开 DSH 插件',
         discoverSummaryError: '仓库扫描失败',
         discoverSummaryPartialError: '发现 {total} 个插件（部分账号扫描失败）',
+        discoverSummaryPartialProbeError: '发现 {total} 个插件（{failed} 个仓库探测失败）',
+        discoverSummaryProbeIncompleteNone: '{failed}/{scanned} 个仓库探测失败，结果不完整',
         discoverRescanBtn: '重新扫描',
         discoverRetryBtn: '重试扫描',
         discoverAllInstalledHint: '已在 {owners} 的公开仓库中发现 {total} 个 DSH 插件，均已安装。',
@@ -159,6 +161,8 @@ window.__ModuleLoader__.load({
         discoverUnsetHint: '填写你的 GitHub 账号后，将自动发现账号下的所有公开 DSH 插件，点击即可直接安装。',
         discoverTruncatedNote: '仓库数量较多，已优先扫描前 {scanned} / {total} 个仓库。',
         discoverOwnerError: '扫描 {owner} 失败：{reason}',
+        discoverProbeErrorsBanner: '有 {failed}/{scanned} 个仓库因网络超时或异常未能检查（如 {sample}），发现数量可能不完整。',
+        discoverProbeErrorsAllBanner: '全部 {scanned} 个仓库均未能完成检查（如 {sample}），请检查网络后重试。',
         discoverFatalError: '无法扫描 GitHub 账号仓库：{reason}',
       },
       en: {
@@ -299,6 +303,8 @@ window.__ModuleLoader__.load({
         discoverSummaryNone: 'No public DSH plugins found',
         discoverSummaryError: 'Repo scan failed',
         discoverSummaryPartialError: '{total} plugin(s) found (some owners failed)',
+        discoverSummaryPartialProbeError: '{total} plugin(s) found ({failed} repo probe(s) failed)',
+        discoverSummaryProbeIncompleteNone: '{failed}/{scanned} repo probe(s) failed; result incomplete',
         discoverRescanBtn: 'Rescan',
         discoverRetryBtn: 'Retry scan',
         discoverAllInstalledHint: 'Found {total} DSH plugin(s) under {owners}; all are already installed.',
@@ -306,6 +312,8 @@ window.__ModuleLoader__.load({
         discoverUnsetHint: 'Set your GitHub username above to automatically discover public DSH plugins on your account for one-click install.',
         discoverTruncatedNote: 'Large account: prioritized the first {scanned} of {total} repositories.',
         discoverOwnerError: 'Could not scan {owner}: {reason}',
+        discoverProbeErrorsBanner: '{failed} of {scanned} repositories could not be inspected (e.g. {sample}); plugin count may be incomplete.',
+        discoverProbeErrorsAllBanner: 'None of the {scanned} repositories could be inspected (e.g. {sample}); check network and retry.',
         discoverFatalError: 'Could not scan GitHub account repositories: {reason}',
       },
     };
@@ -1566,10 +1574,18 @@ body[data-ds-dark-theme] .dsh-ps-badge {
           }
           return null;
         }
+        const prevData = state.discovery.data;
+        const prevIncomplete = Boolean(
+          prevData && (
+            (Array.isArray(prevData.ownerErrors) && prevData.ownerErrors.length > 0)
+            || (typeof prevData.failedRepos === 'number' && prevData.failedRepos > 0)
+            || (Array.isArray(prevData.probeErrors) && prevData.probeErrors.length > 0)
+          )
+        );
         if (
           !force
           && state.discovery.ownersKey === key
-          && (state.discovery.status === 'ready' || state.discovery.status === 'loading')
+          && (state.discovery.status === 'loading' || state.discovery.refreshing || (state.discovery.status === 'ready' && !prevIncomplete))
         ) {
           return state.discovery.data;
         }
@@ -2725,14 +2741,20 @@ body[data-ds-dark-theme] .dsh-ps-badge {
           const canEditOwners = Boolean(report && report.canSaveOwners);
           const isScanningDiscovery = Boolean(discovery.refreshing || discovery.status === 'loading');
           const discoveryOwnerErrors = discovery.data && Array.isArray(discovery.data.ownerErrors) ? discovery.data.ownerErrors : [];
+          const discoveryProbeErrors = discovery.data && Array.isArray(discovery.data.probeErrors) ? discovery.data.probeErrors : [];
+          const failedRepoCount = discovery.data && typeof discovery.data.failedRepos === 'number'
+            ? discovery.data.failedRepos
+            : discoveryProbeErrors.length;
+          const scannedRepoCount = discovery.data && typeof discovery.data.scannedRepos === 'number' ? discovery.data.scannedRepos : 0;
           const allOwnersFailed = displayOwners.length > 0 && discoveryOwnerErrors.length >= displayOwners.length && reconciledDiscovered.length === 0;
+          const allProbesFailed = scannedRepoCount > 0 && failedRepoCount >= scannedRepoCount && reconciledDiscovered.length === 0;
           const showAvailableInCurrentFilter = (filter === 'all' || filter === 'mine' || filter === 'discover') && availableDiscovered.length > 0;
           const showDiscoveryProgressBar = isScanningDiscovery;
 
           const pills = [
             { id: 'all', empty: false, label: t('summaryAll', { count: String(counts.total) }), dot: null, highlight: false },
             { id: 'updates', empty: updatableCount === 0, label: t('filterUpdates', { count: String(updatableCount) }), dot: 'dsh-ps-dot-updates', highlight: updatableCount > 0 },
-            { id: 'discover', empty: availableCount === 0 && displayOwners.length > 0 && !isScanningDiscovery && reconciledDiscovered.length === 0, label: t('filterDiscover', { count: String(availableCount) }), dot: 'dsh-ps-dot-discover', highlight: availableCount > 0 },
+            { id: 'discover', empty: availableCount === 0 && displayOwners.length > 0 && !isScanningDiscovery && reconciledDiscovered.length === 0 && failedRepoCount === 0 && discoveryOwnerErrors.length === 0, label: t('filterDiscover', { count: String(availableCount) }), dot: 'dsh-ps-dot-discover', highlight: availableCount > 0 },
             { id: 'mine', empty: counts.mine === 0 && availableCount === 0, label: `${t('catMine')} (${counts.mine})`, dot: 'dsh-ps-dot-mine', highlight: false },
             { id: 'local', empty: counts.local === 0, label: `${t('catLocal')} (${counts.local})`, dot: 'dsh-ps-dot-local', highlight: false },
             { id: 'public', empty: counts.public === 0, label: `${t('catPublic')} (${counts.public})`, dot: 'dsh-ps-dot-public', highlight: false },
@@ -2912,7 +2934,7 @@ body[data-ds-dark-theme] .dsh-ps-badge {
               discoverySubbarNodes = h('span', { key: 'd-cluster', className: 'dsh-ps-owners-cluster' },
                 h('span', { className: 'dsh-ps-hint', role: 'status', 'aria-live': 'polite' }, t('discoverScanningShort'))
               );
-            } else if (discovery.status === 'error' || allOwnersFailed) {
+            } else if (discovery.status === 'error' || allOwnersFailed || allProbesFailed) {
               discoverySubbarNodes = h('span', { key: 'd-cluster', className: 'dsh-ps-owners-cluster' },
                 h('span', { className: 'dsh-ps-feedback', 'data-tone': 'error', role: 'status', 'aria-live': 'polite' }, t('discoverSummaryError')),
                 h('button', {
@@ -2924,14 +2946,20 @@ body[data-ds-dark-theme] .dsh-ps-badge {
               );
             } else if (discovery.status === 'ready' && discovery.data) {
               const totalDiscovered = reconciledDiscovered.length;
-              const hasPartialErrors = discoveryOwnerErrors.length > 0;
-              const summaryText = hasPartialErrors
+              const hasOwnerErrors = discoveryOwnerErrors.length > 0;
+              const hasProbeErrors = failedRepoCount > 0;
+              const hasAnyPartialError = hasOwnerErrors || hasProbeErrors;
+              const summaryText = hasOwnerErrors
                 ? t('discoverSummaryPartialError', { total: String(totalDiscovered) })
-                : (availableCount > 0
-                    ? t('discoverSummaryAvail', { total: String(totalDiscovered), available: String(availableCount) })
-                    : (totalDiscovered > 0
-                        ? t('discoverSummaryAllInstalled', { total: String(totalDiscovered) })
-                        : t('discoverSummaryNone')));
+                : (hasProbeErrors
+                    ? (totalDiscovered > 0
+                        ? t('discoverSummaryPartialProbeError', { total: String(totalDiscovered), failed: String(failedRepoCount) })
+                        : t('discoverSummaryProbeIncompleteNone', { failed: String(failedRepoCount), scanned: String(scannedRepoCount || failedRepoCount) }))
+                    : (availableCount > 0
+                        ? t('discoverSummaryAvail', { total: String(totalDiscovered), available: String(availableCount) })
+                        : (totalDiscovered > 0
+                            ? t('discoverSummaryAllInstalled', { total: String(totalDiscovered) })
+                            : t('discoverSummaryNone'))));
               const canJumpToDiscover = totalDiscovered > 0 && filter !== 'discover';
               discoverySubbarNodes = h('span', { key: 'd-cluster', className: 'dsh-ps-owners-cluster' },
                 canJumpToDiscover
@@ -2940,13 +2968,18 @@ body[data-ds-dark-theme] .dsh-ps-badge {
                       className: 'dsh-ps-jump-btn',
                       onClick: () => setFilter('discover'),
                     }, summaryText)
-                  : h('span', { className: 'dsh-ps-hint', role: 'status', 'aria-live': 'polite' }, summaryText),
+                  : h('span', {
+                      className: hasAnyPartialError ? 'dsh-ps-feedback' : 'dsh-ps-hint',
+                      ...(hasAnyPartialError ? { 'data-tone': 'warn' } : {}),
+                      role: 'status',
+                      'aria-live': 'polite',
+                    }, summaryText),
                 h('button', {
                   type: 'button',
                   className: 'dsh-ps-link-btn',
                   disabled: isScanningDiscovery || anyActionRunning,
                   onClick: () => store.rescanDiscovery(),
-                }, hasPartialErrors ? t('discoverRetryBtn') : t('discoverRescanBtn'))
+                }, hasAnyPartialError ? t('discoverRetryBtn') : t('discoverRescanBtn'))
               );
             }
           }
@@ -3106,6 +3139,26 @@ body[data-ds-dark-theme] .dsh-ps-badge {
                   )
                 )
               : null,
+            (filter === 'discover' || filter === 'mine' || filter === 'all') && failedRepoCount > 0
+              ? h('div', { className: 'dsh-ps-warn-box', role: 'alert' },
+                  h('span', null, t(
+                    allProbesFailed ? 'discoverProbeErrorsAllBanner' : 'discoverProbeErrorsBanner',
+                    {
+                      failed: String(failedRepoCount),
+                      scanned: String(scannedRepoCount || failedRepoCount),
+                      sample: discoveryProbeErrors.length > 0
+                        ? `${discoveryProbeErrors[0].repo}: ${discoveryProbeErrors[0].reason}`
+                        : 'timeout',
+                    },
+                  )),
+                  h('button', {
+                    type: 'button',
+                    className: 'dsh-ps-btn',
+                    disabled: isScanningDiscovery,
+                    onClick: () => store.rescanDiscovery(),
+                  }, t('discoverRetryBtn'))
+                )
+              : null,
             showAvailableInCurrentFilter
               ? h('div', { className: 'dsh-ps-group', 'data-source-group': 'discover-available' },
                   h('div', { className: 'dsh-ps-group-head' },
@@ -3141,7 +3194,7 @@ body[data-ds-dark-theme] .dsh-ps-badge {
                                 ? h('p', { key: 'all-inst', className: 'dsh-ps-status', role: 'status' },
                                     t('discoverAllInstalledHint', { owners: displayOwners.join(', '), total: String(reconciledDiscovered.length) }))
                                 : null,
-                              availableDiscovered.length === 0 && installedDiscovered.length === 0 && !allOwnersFailed
+                              availableDiscovered.length === 0 && installedDiscovered.length === 0 && !allOwnersFailed && failedRepoCount === 0
                                 ? h('div', { key: 'none', className: 'dsh-ps-empty-box' },
                                     h('p', { className: 'dsh-ps-status', role: 'status' }, t('discoverNoPluginsHint', { owners: displayOwners.join(', ') })),
                                     h('button', {

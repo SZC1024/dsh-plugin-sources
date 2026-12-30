@@ -8,6 +8,7 @@ import {
   extractLocalPath,
   parseOwnersInput,
   pullLocalGitRepo,
+  resetGitHubRawFallbackState,
 } from './sources.js'
 
 export const name = 'plugin-sources'
@@ -47,6 +48,7 @@ const inflightLocalPulls = new Map()
 export function clearDiscoveryCache() {
   persistedDiscoveryCache.clear()
   inflightDiscovery.clear()
+  resetGitHubRawFallbackState()
 }
 
 function jsonResponse(payload, status = 200) {
@@ -236,8 +238,10 @@ export function apply(ctx, config = {}) {
           owners: [],
           scannedRepos: 0,
           totalRepos: 0,
+          failedRepos: 0,
           truncated: false,
           ownerErrors: [],
+          probeErrors: [],
           plugins: [],
           cached: false,
         }, 200)
@@ -269,14 +273,21 @@ export function apply(ctx, config = {}) {
           inflightDiscovery.set(cacheKey, task)
         }
         base = await task
-        if (base && Array.isArray(base.ownerErrors) && base.ownerErrors.length === 0) {
+        const hasOwnerErrors = Array.isArray(base?.ownerErrors) && base.ownerErrors.length > 0
+        const hasProbeErrors = (typeof base?.failedRepos === 'number' && base.failedRepos > 0)
+          || (Array.isArray(base?.probeErrors) && base.probeErrors.length > 0)
+        if (base && !hasOwnerErrors && !hasProbeErrors) {
           persistedDiscoveryCache.set(cacheKey, { expiresAt: Date.now() + DISCOVERY_CACHE_TTL_MS, data: base })
         }
       }
 
       const annotated = annotateDiscoveredPlugins(base.plugins, bundles, report.items)
+      const probeErrors = Array.isArray(base.probeErrors) ? base.probeErrors : []
+      const failedRepos = typeof base.failedRepos === 'number' ? base.failedRepos : probeErrors.length
       return jsonResponse({
         ...base,
+        failedRepos,
+        probeErrors,
         plugins: annotated,
         cached,
       }, 200)

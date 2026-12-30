@@ -486,18 +486,24 @@ export async function checkGitHubUpdate(target, options = {}) {
       }
 
       const pkgRel = subpath ? `${subpath}/package.json` : 'package.json'
-      const rawUrl = `https://raw.githubusercontent.com/${slug}/${headCommit}/${pkgRel}`
       let rawFailedReason = null
       try {
-        const pkgRes = await fetchFn(rawUrl, {
-          method: 'GET',
-          headers: { 'user-agent': 'dsh-plugin-sources' },
+        const pkgFile = await fetchGitHubRepoTextFile(slug, headCommit, pkgRel, {
+          fetchImpl: options.fetchImpl,
+          timeoutMs: Math.min(timeoutMs, 8000),
+          rawTimeoutMs: Math.min(timeoutMs, 4000),
+          preferBlob: options.preferBlob,
           signal: controller.signal,
+          expectJson: true,
         })
-        if (!pkgRes.ok) {
-          rawFailedReason = `Could not read ${pkgRel} from GitHub (HTTP ${pkgRes.status})`
+        if (pkgFile.status === 'not-found') {
+          rawFailedReason = `Could not read ${pkgRel} from GitHub (HTTP 404)`
+        } else if (pkgFile.status !== 'ok') {
+          rawFailedReason = pkgFile.reason
+            ? `Could not read ${pkgRel} from GitHub (${pkgFile.reason})`
+            : `Could not read ${pkgRel} from GitHub`
         } else {
-          const pkgJson = await pkgRes.json()
+          const pkgJson = JSON.parse(pkgFile.text)
           const remoteVersion = typeof pkgJson?.version === 'string' ? pkgJson.version.trim() : null
           const cmp = (remoteVersion && installedVersion) ? compareSemver(remoteVersion, installedVersion) : null
 
@@ -548,8 +554,8 @@ export async function checkGitHubUpdate(target, options = {}) {
         rawFailedReason = err instanceof Error ? err.message : String(err)
       }
 
-      // If we had no SemVer tags to rely on (or this is a subpath plugin), failing to read package.json is a refusal, not "latest".
-      if (rawFailedReason && eligibleTags.length === 0) {
+      // We only reach Strategy 2 when HEAD differs from the newest tag / installed commit; failing to inspect HEAD's package.json is a refusal, not "latest".
+      if (rawFailedReason) {
         return refused(rawFailedReason)
       }
     }
@@ -1384,6 +1390,20 @@ const ICON_MIME_TYPES = {
 }
 const MAX_DISCOVERED_ICON_BYTES = 65536
 const DSH_REPO_HINT_RE = /(?:^|[-_\s])(?:dsh|deepseek|harness|plugin)(?:$|[-_\s])/i
+const RAW_FALLBACK_TTL_MS = 10 * 60 * 1000
+const DEFAULT_RAW_ATTEMPT_TIMEOUT_MS = 4000
+
+/**
+ * Short-lived runtime hint noting that `raw.githubusercontent.com` recently failed
+ * while `github.com/blob` succeeded, so subsequent fetches skip the stalled raw hop.
+ * Only consulted when no custom `fetchImpl` is injected.
+ */
+let rawImpairedUntil = 0
+
+/** Reset the runtime `raw.githubusercontent.com` impairment hint (primarily for testing). */
+export function resetGitHubRawFallbackState() {
+  rawImpairedUntil = 0
+}
 
 /**
  * Decode common HTML character references and collapse inner whitespace.
@@ -1455,16 +1475,203 @@ function isSafeSvgContent(text) {
  * @param {string} url
  * @param {RequestInit} init
  * @param {number} timeoutMs
+ * @param {AbortSignal | null} [parentSignal]
  * @returns {Promise<Response>}
  */
-async function fetchWithTimeout(fetchFn, url, init, timeoutMs) {
+async function fetchWithTimeout(fetchFn, url, init, timeoutMs, parentSignal = null) {
+  if (parentSignal?.aborted) {
+    const err = new Error('The operation was aborted')
+    err.name = 'AbortError'
+    throw err
+  }
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), timeoutMs)
+  const onParentAbort = () => controller.abort()
+  if (parentSignal) {
+    parentSignal.addEventListener('abort', onParentAbort, { once: true })
+  }
   try {
     return await fetchFn(url, { ...init, signal: controller.signal })
   } finally {
     clearTimeout(timer)
+    if (parentSignal) {
+      parentSignal.removeEventListener('abort', onParentAbort)
+    }
   }
+}
+
+/**
+ * Extract plain UTF-8 file text from a GitHub blob HTML page
+ * (`https://github.com/<owner>/<repo>/blob/<ref>/<path>`).
+ *
+ * @param {string} html
+ * @returns {string | null}
+ */
+export function parseGitHubBlobHtml(html) {
+  if (typeof html !== 'string' || !html) return null
+  const scriptRe = /<script\b[^>]*data-target=["']react-app\.embeddedData["'][^>]*>([\s\S]*?)<\/script>/gi
+  let match
+  while ((match = scriptRe.exec(html)) !== null) {
+    try {
+      const parsed = JSON.parse(match[1])
+      const payload = parsed?.payload
+      if (!payload || typeof payload !== 'object') continue
+      const lineCandidates = [
+        payload['codeViewBlobLayoutRoute.StyledBlob']?.rawLines,
+        payload.blob?.rawLines,
+        payload.codeViewBlobLayoutRoute?.blob?.rawLines,
+        payload.codeViewBlobRoute?.blob?.rawLines,
+      ]
+      for (const lines of lineCandidates) {
+        if (Array.isArray(lines) && lines.every(l => typeof l === 'string')) {
+          return lines.join('\n')
+        }
+      }
+      const rawBlob = payload['codeViewBlobLayoutRoute.StyledBlob']?.rawBlob ?? payload.blob?.rawBlob
+      if (typeof rawBlob === 'string') return rawBlob
+    } catch {
+      // try next embeddedData script block
+    }
+  }
+  return null
+}
+
+/**
+ * Fetch a UTF-8 text file from a public GitHub repository with resilience against
+ * flaky or blocked `raw.githubusercontent.com` routes.
+ *
+ * Distinguishes authoritative HTTP 404 (`not-found`) from transport/timeout/5xx
+ * failures (`error`), automatically falling back to `github.com/<slug>/blob/<ref>/<path>`
+ * embedded blob payloads (same host as repo listing, unaffected by GitHub REST API limits)
+ * and retrying `raw.githubusercontent.com` once if both primary hops fail.
+ *
+ * @param {string} slug
+ * @param {string} ref
+ * @param {string} relPath
+ * @param {{
+ *   fetchImpl?: typeof fetch,
+ *   timeoutMs?: number,
+ *   rawTimeoutMs?: number,
+ *   preferBlob?: boolean,
+ *   onFallbackToBlob?: () => void,
+ *   signal?: AbortSignal | null,
+ *   expectJson?: boolean,
+ * }} [options]
+ * @returns {Promise<
+ *   | { status: 'ok', text: string, source: 'raw' | 'blob' }
+ *   | { status: 'not-found', text: null, source: 'raw' | 'blob' }
+ *   | { status: 'error', text: null, source: null, reason: string }
+ * >}
+ */
+export async function fetchGitHubRepoTextFile(slug, ref, relPath, options = {}) {
+  const customFetch = typeof options.fetchImpl === 'function'
+  const fetchFn = customFetch ? options.fetchImpl : globalThis.fetch
+  if (typeof fetchFn !== 'function') {
+    return { status: 'error', text: null, source: null, reason: 'fetch unavailable' }
+  }
+  const timeoutMs = typeof options.timeoutMs === 'number' && options.timeoutMs > 0 ? options.timeoutMs : 8000
+  const rawTimeoutMs = typeof options.rawTimeoutMs === 'number' && options.rawTimeoutMs > 0
+    ? Math.min(timeoutMs, options.rawTimeoutMs)
+    : Math.min(timeoutMs, DEFAULT_RAW_ATTEMPT_TIMEOUT_MS)
+  const parentSignal = options.signal ?? null
+  const expectJson = Boolean(options.expectJson)
+
+  const encodedRef = encodeURIComponent(ref)
+  const encodedPath = relPath.split('/').map(encodeURIComponent).join('/')
+  const rawUrl = `https://raw.githubusercontent.com/${slug}/${encodedRef}/${encodedPath}`
+  const blobUrl = `https://github.com/${slug}/blob/${encodedRef}/${encodedPath}`
+
+  async function tryRaw(attemptMs) {
+    try {
+      const res = await fetchWithTimeout(
+        fetchFn,
+        rawUrl,
+        { method: 'GET', headers: { 'user-agent': 'dsh-plugin-sources' } },
+        attemptMs,
+        parentSignal,
+      )
+      if (res.status === 404) return { status: 'not-found', text: null, source: 'raw' }
+      if (!res.ok) return { status: 'error', text: null, source: null, reason: `HTTP ${res.status}` }
+      const text = await res.text()
+      if (expectJson && /^\s*</.test(text)) {
+        return { status: 'error', text: null, source: null, reason: 'Unexpected HTML response from raw.githubusercontent.com' }
+      }
+      return { status: 'ok', text, source: 'raw' }
+    } catch (error) {
+      const isAbort = error && typeof error === 'object' && error.name === 'AbortError'
+      const reason = isAbort
+        ? (parentSignal?.aborted ? 'Aborted' : `Timed out after ${attemptMs}ms`)
+        : (error instanceof Error ? error.message : String(error))
+      return { status: 'error', text: null, source: null, reason }
+    }
+  }
+
+  async function tryBlob(attemptMs) {
+    try {
+      const res = await fetchWithTimeout(
+        fetchFn,
+        blobUrl,
+        {
+          method: 'GET',
+          headers: {
+            'user-agent': 'dsh-plugin-sources',
+            'accept': 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.8',
+            'accept-language': 'en-US,en;q=0.9',
+          },
+          redirect: 'follow',
+        },
+        attemptMs,
+        parentSignal,
+      )
+      if (res.status === 404) return { status: 'not-found', text: null, source: 'blob' }
+      if (!res.ok) return { status: 'error', text: null, source: null, reason: `GitHub blob HTTP ${res.status}` }
+      const html = await res.text()
+      const text = parseGitHubBlobHtml(html)
+      if (text === null) {
+        return { status: 'error', text: null, source: null, reason: 'Unexpected GitHub blob HTML layout' }
+      }
+      return { status: 'ok', text, source: 'blob' }
+    } catch (error) {
+      const isAbort = error && typeof error === 'object' && error.name === 'AbortError'
+      const reason = isAbort
+        ? (parentSignal?.aborted ? 'Aborted' : `Timed out after ${attemptMs}ms`)
+        : (error instanceof Error ? error.message : String(error))
+      return { status: 'error', text: null, source: null, reason }
+    }
+  }
+
+  const useBlobFirst = typeof options.preferBlob === 'boolean'
+    ? options.preferBlob
+    : (!customFetch && Date.now() < rawImpairedUntil)
+
+  if (useBlobFirst) {
+    const b1 = await tryBlob(timeoutMs)
+    if (b1.status !== 'error' || parentSignal?.aborted) return b1
+    const r1 = await tryRaw(timeoutMs)
+    if (r1.status !== 'error' && !customFetch) {
+      rawImpairedUntil = 0
+    }
+    return r1.status !== 'error' ? r1 : { status: 'error', text: null, source: null, reason: r1.reason || b1.reason }
+  }
+
+  const r1 = await tryRaw(rawTimeoutMs)
+  if (r1.status !== 'error' || parentSignal?.aborted) return r1
+
+  const b1 = await tryBlob(timeoutMs)
+  if (b1.status !== 'error') {
+    if (!customFetch) {
+      rawImpairedUntil = Date.now() + RAW_FALLBACK_TTL_MS
+    }
+    if (typeof options.onFallbackToBlob === 'function') {
+      options.onFallbackToBlob()
+    }
+    return b1
+  }
+  if (parentSignal?.aborted) return b1
+
+  const r2 = await tryRaw(timeoutMs)
+  if (r2.status !== 'error') return r2
+  return { status: 'error', text: null, source: null, reason: r2.reason || r1.reason || b1.reason }
 }
 
 /**
@@ -1845,7 +2052,8 @@ export async function listGitHubOwnerRepos(owner, options = {}) {
 
 /**
  * Probe one GitHub repository's HEAD `package.json` to determine whether it is a DSH bundle
- * (`dsh.bundle.patch`), and if so fetch its optional localized display metadata and icon.
+ * (`dsh.bundle.patch`), distinguishing authoritative non-bundles (`not-bundle`) from transient
+ * network/timeout/HTTP failures (`error`) so callers never miscount failed probes as non-plugins.
  *
  * @param {{
  *   owner: string,
@@ -1857,29 +2065,67 @@ export async function listGitHubOwnerRepos(owner, options = {}) {
  *   isArchived?: boolean,
  *   updatedAt?: string | null,
  * }} repoInfo
- * @param {{ fetchImpl?: typeof fetch, timeoutMs?: number }} [options]
+ * @param {{
+ *   fetchImpl?: typeof fetch,
+ *   timeoutMs?: number,
+ *   rawTimeoutMs?: number,
+ *   preferBlob?: boolean,
+ *   onFallbackToBlob?: () => void,
+ * }} [options]
+ * @returns {Promise<
+ *   | { status: 'found', plugin: any, reason: null }
+ *   | { status: 'not-bundle', plugin: null, reason: null }
+ *   | { status: 'error', plugin: null, reason: string }
+ * >}
  */
-export async function probeGitHubRepoBundle(repoInfo, options = {}) {
+export async function probeGitHubRepoBundleDetailed(repoInfo, options = {}) {
   const fetchFn = options.fetchImpl ?? globalThis.fetch
   const timeoutMs = typeof options.timeoutMs === 'number' && options.timeoutMs > 0 ? options.timeoutMs : 8000
-  if (!repoInfo?.slug || typeof fetchFn !== 'function') return null
+  if (!repoInfo?.slug || typeof fetchFn !== 'function') {
+    return { status: 'error', plugin: null, reason: 'fetch unavailable' }
+  }
+
+  let localPreferBlob = options.preferBlob
+  const fileOpts = () => ({
+    fetchImpl: options.fetchImpl,
+    timeoutMs,
+    rawTimeoutMs: options.rawTimeoutMs,
+    preferBlob: localPreferBlob,
+    onFallbackToBlob: () => {
+      localPreferBlob = true
+      if (typeof options.onFallbackToBlob === 'function') options.onFallbackToBlob()
+    },
+  })
 
   const rawBase = `https://raw.githubusercontent.com/${repoInfo.slug}/HEAD/`
   const rawHeaders = { 'user-agent': 'dsh-plugin-sources' }
 
-  let pkg
-  try {
-    const res = await fetchWithTimeout(fetchFn, `${rawBase}package.json`, { method: 'GET', headers: rawHeaders }, timeoutMs)
-    if (!res.ok) return null
-    pkg = await res.json()
-  } catch {
-    return null
+  const pkgFile = await fetchGitHubRepoTextFile(repoInfo.slug, 'HEAD', 'package.json', {
+    ...fileOpts(),
+    expectJson: true,
+  })
+  if (pkgFile.status === 'not-found') {
+    return { status: 'not-bundle', plugin: null, reason: null }
+  }
+  if (pkgFile.status !== 'ok') {
+    return { status: 'error', plugin: null, reason: pkgFile.reason ?? 'Failed to fetch package.json' }
   }
 
-  if (!pkg || typeof pkg !== 'object' || Array.isArray(pkg)) return null
+  let pkg
+  try {
+    pkg = JSON.parse(pkgFile.text)
+  } catch {
+    return { status: 'not-bundle', plugin: null, reason: null }
+  }
+
+  if (!pkg || typeof pkg !== 'object' || Array.isArray(pkg)) {
+    return { status: 'not-bundle', plugin: null, reason: null }
+  }
   const packageName = typeof pkg.name === 'string' ? pkg.name.trim() : ''
   const bundlePatch = typeof pkg.dsh?.bundle?.patch === 'string' ? pkg.dsh.bundle.patch.trim() : ''
-  if (!packageName || !bundlePatch) return null
+  if (!packageName || !bundlePatch) {
+    return { status: 'not-bundle', plugin: null, reason: null }
+  }
 
   // Resolve optional locale JSON paths from `exports['./locale/*.json']` (default `locale/*.json`).
   let localeTemplate = 'locale/*.json'
@@ -1895,9 +2141,9 @@ export async function probeGitHubRepoBundle(repoInfo, options = {}) {
     const rel = sanitizePackageRelPath(localeTemplate.replace('*', lang))
     if (!rel) return null
     try {
-      const res = await fetchWithTimeout(fetchFn, `${rawBase}${rel}`, { method: 'GET', headers: rawHeaders }, timeoutMs)
-      if (!res.ok) return null
-      const data = await res.json()
+      const res = await fetchGitHubRepoTextFile(repoInfo.slug, 'HEAD', rel, { ...fileOpts(), expectJson: true })
+      if (res.status !== 'ok') return null
+      const data = JSON.parse(res.text)
       const meta = data?.meta
       if (!meta || typeof meta !== 'object') return null
       return {
@@ -1921,20 +2167,32 @@ export async function probeGitHubRepoBundle(repoInfo, options = {}) {
     const ext = dotIdx === -1 ? '' : rel.slice(dotIdx).toLowerCase()
     const mime = ICON_MIME_TYPES[ext]
     if (!mime) return null
-    try {
-      const res = await fetchWithTimeout(fetchFn, `${rawBase}${rel}`, { method: 'GET', headers: rawHeaders }, timeoutMs)
-      if (!res.ok) return null
-      const bytes = new Uint8Array(await res.arrayBuffer())
+    if (mime === 'image/svg+xml') {
+      const svgRes = await fetchGitHubRepoTextFile(repoInfo.slug, 'HEAD', rel, fileOpts())
+      if (svgRes.status !== 'ok') return null
+      const bytes = Buffer.from(svgRes.text, 'utf8')
       if (bytes.byteLength === 0 || bytes.byteLength > MAX_DISCOVERED_ICON_BYTES) return null
-      if (mime === 'image/svg+xml') {
-        const text = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('utf8')
-        if (!isSafeSvgContent(text)) return null
-      }
-      const b64 = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('base64')
-      return `data:${mime};base64,${b64}`
-    } catch {
-      return null
+      if (!isSafeSvgContent(svgRes.text)) return null
+      return `data:${mime};base64,${bytes.toString('base64')}`
     }
+    // Binary raster icon: retry once on transient network/5xx failure.
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const res = await fetchWithTimeout(fetchFn, `${rawBase}${rel}`, { method: 'GET', headers: rawHeaders }, timeoutMs)
+        if (res.status === 404) return null
+        if (!res.ok) {
+          if (attempt === 0) continue
+          return null
+        }
+        const bytes = new Uint8Array(await res.arrayBuffer())
+        if (bytes.byteLength === 0 || bytes.byteLength > MAX_DISCOVERED_ICON_BYTES) return null
+        const b64 = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('base64')
+        return `data:${mime};base64,${b64}`
+      } catch {
+        if (attempt === 0) continue
+      }
+    }
+    return null
   }
 
   const [zhMeta, enMeta, iconDataUrl] = await Promise.all([
@@ -1962,20 +2220,45 @@ export async function probeGitHubRepoBundle(repoInfo, options = {}) {
   const enginesDsh = typeof pkg.engines?.dsh === 'string' && pkg.engines.dsh.trim() ? pkg.engines.dsh.trim() : null
 
   return {
-    packageName,
-    version,
-    description,
-    enginesDsh,
-    meta: Object.keys(meta).length > 0 ? meta : null,
-    owner: repoInfo.owner,
-    repo: repoInfo.repo,
-    slug: repoInfo.slug,
-    url: repoInfo.url,
-    installSpec: `github:${repoInfo.slug}`,
-    isFork: Boolean(repoInfo.isFork),
-    isArchived: Boolean(repoInfo.isArchived),
-    updatedAt: repoInfo.updatedAt ?? null,
+    status: 'found',
+    reason: null,
+    plugin: {
+      packageName,
+      version,
+      description,
+      enginesDsh,
+      meta: Object.keys(meta).length > 0 ? meta : null,
+      owner: repoInfo.owner,
+      repo: repoInfo.repo,
+      slug: repoInfo.slug,
+      url: repoInfo.url,
+      installSpec: `github:${repoInfo.slug}`,
+      isFork: Boolean(repoInfo.isFork),
+      isArchived: Boolean(repoInfo.isArchived),
+      updatedAt: repoInfo.updatedAt ?? null,
+    },
   }
+}
+
+/**
+ * Probe one GitHub repository's HEAD `package.json` to determine whether it is a DSH bundle
+ * (`dsh.bundle.patch`), returning the bundle descriptor or `null`.
+ *
+ * @param {{
+ *   owner: string,
+ *   repo: string,
+ *   slug: string,
+ *   url: string,
+ *   description?: string | null,
+ *   isFork?: boolean,
+ *   isArchived?: boolean,
+ *   updatedAt?: string | null,
+ * }} repoInfo
+ * @param {{ fetchImpl?: typeof fetch, timeoutMs?: number, rawTimeoutMs?: number, preferBlob?: boolean }} [options]
+ */
+export async function probeGitHubRepoBundle(repoInfo, options = {}) {
+  const res = await probeGitHubRepoBundleDetailed(repoInfo, options)
+  return res.status === 'found' ? res.plugin : null
 }
 
 /**
@@ -2004,6 +2287,8 @@ function rankCandidateRepos(repos) {
  * @param {{
  *   fetchImpl?: typeof fetch,
  *   timeoutMs?: number,
+ *   rawTimeoutMs?: number,
+ *   preferBlob?: boolean,
  *   maxPages?: number,
  *   maxReposPerOwner?: number,
  *   concurrency?: number,
@@ -2033,8 +2318,10 @@ export async function discoverGitHubOwnerPlugins(owners, options = {}) {
       owners: [],
       scannedRepos: 0,
       totalRepos: 0,
+      failedRepos: 0,
       truncated: false,
       ownerErrors: [],
+      probeErrors: [],
       plugins: [],
     }
   }
@@ -2064,8 +2351,33 @@ export async function discoverGitHubOwnerPlugins(owners, options = {}) {
     }
   }
 
-  const probed = await mapWithConcurrency(candidates, concurrency, repo => probeGitHubRepoBundle(repo, options))
-  const plugins = probed.filter(Boolean)
+  const scanState = { preferBlob: options.preferBlob }
+  const probed = await mapWithConcurrency(candidates, concurrency, async (repo) => {
+    const result = await probeGitHubRepoBundleDetailed(repo, {
+      ...options,
+      preferBlob: scanState.preferBlob,
+      onFallbackToBlob: () => {
+        scanState.preferBlob = true
+        if (typeof options.onFallbackToBlob === 'function') options.onFallbackToBlob()
+      },
+    })
+    return { repo, result }
+  })
+
+  const plugins = []
+  const probeErrors = []
+  for (const { repo, result } of probed) {
+    if (result.status === 'found' && result.plugin) {
+      plugins.push(result.plugin)
+    } else if (result.status === 'error') {
+      probeErrors.push({
+        owner: repo.owner,
+        repo: repo.repo,
+        slug: repo.slug,
+        reason: result.reason ?? 'Failed to inspect repository',
+      })
+    }
+  }
 
   plugins.sort((a, b) => {
     if (a.isArchived !== b.isArchived) return a.isArchived ? 1 : -1
@@ -2078,8 +2390,10 @@ export async function discoverGitHubOwnerPlugins(owners, options = {}) {
     owners: normalizedOwners,
     scannedRepos: candidates.length,
     totalRepos,
+    failedRepos: probeErrors.length,
     truncated,
     ownerErrors,
+    probeErrors,
     plugins,
   }
 }
