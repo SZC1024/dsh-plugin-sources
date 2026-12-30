@@ -735,6 +735,10 @@ test('manifest, locales, patch, client bundle, and icon satisfy DSH packaging co
   assert.doesNotMatch(clientCode, /#ffffff/i)
   assert.doesNotMatch(clientCode, /ctx\.get\(['"]remote\.pluginManager['"]\)/)
   assert.match(clientCode, /store\.setPmRemote\(scope\.remote\.pluginManager\)/)
+  assert.match(clientCode, /badgeLocalChangedSelf:\s*'本地已改动，重启 DSH 生效'/)
+  assert.match(clientCode, /badgeLocalChangedSelf:\s*'Local changes; restart DSH to apply'/)
+  assert.match(clientCode, /selfLocalChangedHint:/)
+  assert.match(clientCode, /isSelf\s*\?\s*'badgeLocalChangedSelf'\s*:\s*'badgeLocalChanged'/)
 
   const en = JSON.parse(readFileSync(join(pkgDir, 'locale/en.json'), 'utf8'))
   const zh = JSON.parse(readFileSync(join(pkgDir, 'locale/zh.json'), 'utf8'))

@@ -26,7 +26,7 @@ github:SZC1024/dsh-plugin-sources
 Pin a tag or full commit to keep reinstalls reproducible:
 
 ```
-github:SZC1024/dsh-plugin-sources#v1.4.2
+github:SZC1024/dsh-plugin-sources#v1.4.3
 ```
 
 From a local checkout, enter the absolute directory path. The installed copy is a link, so later edits take effect when the plugin reloads.

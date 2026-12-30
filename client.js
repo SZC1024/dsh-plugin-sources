@@ -40,6 +40,8 @@ window.__ModuleLoader__.load({
         badgeUpdateAvailable: '可更新 {label}',
         badgeLocalChanged: '本地已改动，待重载',
         badgeLocalChangedShort: '待重载',
+        badgeLocalChangedSelf: '本地已改动，重启 DSH 生效',
+        badgeLocalChangedSelfShort: '需重启 DSH',
         badgeUpdateBlocked: '新版需升级 DSH',
         badgeChecking: '检查中…',
         badgeCheckFailed: '检查失败',
@@ -85,6 +87,7 @@ window.__ModuleLoader__.load({
         updateFailed: '更新失败：{reason}',
         updateNeedsBuildApproval: '新版包含安装脚本需授权，请前往详情页确认更新。',
         selfGitUpdateHint: '这是插件自身，请复制新版标识后在「添加插件」中重装。',
+        selfLocalChangedHint: '这是插件自身，本地改动需重启 DSH 后生效。',
         reloadLocalBtn: '热重载',
         reloadLocalAria: '热重载本地插件 {name}',
         reloadingLocalBtn: '重载中…',
@@ -191,6 +194,8 @@ window.__ModuleLoader__.load({
         badgeUpdateAvailable: 'Update {label}',
         badgeLocalChanged: 'Local changes pending reload',
         badgeLocalChangedShort: 'Pending reload',
+        badgeLocalChangedSelf: 'Local changes; restart DSH to apply',
+        badgeLocalChangedSelfShort: 'Restart DSH',
         badgeUpdateBlocked: 'Needs newer DSH',
         badgeChecking: 'Checking…',
         badgeCheckFailed: 'Check failed',
@@ -236,6 +241,7 @@ window.__ModuleLoader__.load({
         updateFailed: 'Update failed: {reason}',
         updateNeedsBuildApproval: 'New version requires build script approval — open details to confirm.',
         selfGitUpdateHint: 'To update this plugin itself from GitHub, copy the new spec and reinstall via Add plugin.',
+        selfLocalChangedHint: 'This is the plugin itself; restart DSH to apply local changes.',
         reloadLocalBtn: 'Reload',
         reloadLocalAria: 'Reload local plugin {name}',
         reloadingLocalBtn: 'Reloading…',
@@ -3266,7 +3272,8 @@ body[data-ds-dark-theme] .dsh-ps-badge {
                         updateBadge = h('span', { className: 'dsh-ps-badge', 'data-tone': 'update' },
                           t('badgeUpdateAvailable', { label: availLabel }));
                       } else if (item.localChanged && item.enabled) {
-                        updateBadge = h('span', { className: 'dsh-ps-badge', 'data-tone': 'warn' }, t('badgeLocalChanged'));
+                        updateBadge = h('span', { className: 'dsh-ps-badge', 'data-tone': 'warn' },
+                          t(isSelf ? 'badgeLocalChangedSelf' : 'badgeLocalChanged'));
                       } else if (checkEntry && checkEntry.phase === 'checking') {
                         updateBadge = h('span', { className: 'dsh-ps-badge', 'data-tone': 'official' }, t('badgeChecking'));
                       } else if (checkEntry && checkEntry.phase === 'done' && checkEntry.summary) {
@@ -3282,7 +3289,8 @@ body[data-ds-dark-theme] .dsh-ps-badge {
                         }
                       }
                       const localChangedExtraBadge = (avail && item.localChanged && item.enabled)
-                        ? h('span', { className: 'dsh-ps-badge', 'data-tone': 'warn' }, t('badgeLocalChangedShort'))
+                        ? h('span', { className: 'dsh-ps-badge', 'data-tone': 'warn' },
+                            t(isSelf ? 'badgeLocalChangedSelfShort' : 'badgeLocalChangedShort'))
                         : null;
 
                       const primaryButtons = [];
@@ -3441,6 +3449,11 @@ body[data-ds-dark-theme] .dsh-ps-badge {
                         primaryButtons.push(
                           h('button', enableProps, isEnableActionRunning ? updateStepLabel(actionEntry, t) : t('enableBtn'))
                         );
+                      }
+
+                      const hasSelfRestartFeedback = Boolean(actionEntry && actionEntry.phase === 'done' && actionEntry.key === 'pullDoneReloadSelf');
+                      if (!extraHint && isSelf && item.installMethod === 'local' && item.localChanged && item.enabled && !hasSelfRestartFeedback) {
+                        extraHint = h('p', { className: 'dsh-ps-feedback', 'data-tone': 'warn' }, t('selfLocalChangedHint'));
                       }
 
                       const actionFeedback = actionEntry && actionEntry.phase === 'done'
