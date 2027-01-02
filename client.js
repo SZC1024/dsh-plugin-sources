@@ -2516,9 +2516,10 @@ body[data-ds-dark-theme] .dsh-ps-badge {
         const t = ctx.locale.bind(NS);
 
         ctx.effect(() => ctx.on('connection/reset', () => store.invalidate()), 'plugin-sources: connection reset');
-        ctx.inject(['remote', 'remote.pluginManager'], (scope) => {
-          // Cordis 4 strict injection: read `scope.remote.pluginManager` from the injected child scope
-          // rather than reading dotted remote keys from the outer uninjected context.
+        // Probe the declaration, not the service: only the injected scope may read it.
+        // If the namespace mounts later, 0.4 also normalizes the 0.3 spelling (Cordis P19).
+        const managerKey = 'remote:pluginManager' in ctx ? 'remote:pluginManager' : 'remote.pluginManager';
+        ctx.inject(['remote', managerKey], (scope) => {
           store.setPmRemote(scope.remote.pluginManager);
           scope.effect(() => () => store.setPmRemote(null), 'plugin-sources: plugin-manager handle');
           scope.effect(() => {

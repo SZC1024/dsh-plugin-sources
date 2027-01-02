@@ -23,15 +23,15 @@ From a Git repository, in **Plugins → Add plugin**:
 github:SZC1024/dsh-plugin-sources
 ```
 
-Pin a tag or full commit to keep reinstalls reproducible:
+Pin a published tag or full commit to keep reinstalls reproducible:
 
 ```
-github:SZC1024/dsh-plugin-sources#v1.4.3
+github:SZC1024/dsh-plugin-sources#<tag-or-commit>
 ```
 
 From a local checkout, enter the absolute directory path. The installed copy is a link, so later edits take effect when the plugin reloads.
 
-Requires DSH `>=0.3.0-rc.1 <0.4.0-0` (`engines.dsh`); installation on another version is refused until that range is widened.
+Requires DSH `>=0.3.0-rc.1 <0.4.0-0 || >=0.4.0-rc.1 <0.5.0-0` (`engines.dsh`). The same bundle runs on both release lines without a configuration change. The client uses `remote:pluginManager` on 0.4 and the legacy `remote.pluginManager` key on 0.3; it subscribes only once, even when both spellings work.
 
 ## Configuration
 

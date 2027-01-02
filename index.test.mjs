@@ -4,6 +4,7 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync }
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { runInNewContext } from 'node:vm'
 import {
   annotateDiscoveredPlugins,
   buildPluginSourcesReport,
@@ -713,7 +714,7 @@ test('apply registers list, check-github, and own-owners routes and rejects inva
 test('manifest, locales, patch, client bundle, and icon satisfy DSH packaging constraints', () => {
   const pkg = JSON.parse(readFileSync(join(pkgDir, 'package.json'), 'utf8'))
   assert.equal(pkg.name, '@local/dsh-plugin-sources')
-  assert.equal(pkg.engines?.dsh, '>=0.3.0-rc.1 <0.4.0-0')
+  assert.equal(pkg.engines?.dsh, '>=0.3.0-rc.1 <0.4.0-0 || >=0.4.0-rc.1 <0.5.0-0')
   assert.equal(pkg.dsh?.bundle?.patch, './cordis.patch.yml')
   assert.equal(pkg.dsh?.client?.platform, 'web')
   assert.ok(pkg.dsh?.client?.inject.includes('@deepseek-ai/dsh-api-remotes'))
@@ -733,8 +734,6 @@ test('manifest, locales, patch, client bundle, and icon satisfy DSH packaging co
   assert.doesNotMatch(clientCode, /require\(['"]@deepseek-ai\//)
   assert.doesNotMatch(clientCode, /role:\s*'tablist'/)
   assert.doesNotMatch(clientCode, /#ffffff/i)
-  assert.doesNotMatch(clientCode, /ctx\.get\(['"]remote\.pluginManager['"]\)/)
-  assert.match(clientCode, /store\.setPmRemote\(scope\.remote\.pluginManager\)/)
   assert.match(clientCode, /badgeLocalChangedSelf:\s*'本地已改动，重启 DSH 生效'/)
   assert.match(clientCode, /badgeLocalChangedSelf:\s*'Local changes; restart DSH to apply'/)
   assert.match(clientCode, /selfLocalChangedHint:/)
@@ -749,6 +748,53 @@ test('manifest, locales, patch, client bundle, and icon satisfy DSH packaging co
   assert.match(icon, /viewBox="0 0 36 36"/)
   assert.doesNotMatch(icon, /<(script|style|text|image|foreignObject)\b/i)
   assert.doesNotMatch(icon, /\son[a-z]+\s*=/i)
+})
+
+test('client injects the plugin manager once, registers both UI slots and releases remote listeners', () => {
+  let client
+  const window = { __ModuleLoader__: { load(entry) { client = entry.factory(() => ({})) } } }
+  runInNewContext(readFileSync(join(pkgDir, 'client.js'), 'utf8'), { window })
+
+  for (const key of ['remote.pluginManager', 'remote:pluginManager']) {
+    const subscriptions = []
+    const disposers = []
+    const slots = new Map()
+    let reads = 0
+    function effect(start) { disposers.push(start()) }
+    const ctx = {
+      // Cordis 4.3 recognizes both names. Looking up either on this scope must fail.
+      get 'remote.pluginManager'() { assert.fail('uninjected access') },
+      get remote() { assert.fail('uninjected access') },
+      effect,
+      on() { return () => {} },
+      locale: { register: () => () => {}, bind: () => id => id },
+      slots: {
+        inject(name, register) { register() },
+        register(options, render) { slots.set(options.name, { ...options, render }) },
+      },
+      inject(deps, mount) {
+        assert.deepEqual([...deps], ['remote', key])
+        mount({
+          effect,
+          remote: {
+            get pluginManager() { reads++; return {} },
+            $on(event) {
+              subscriptions.push(event)
+              return () => subscriptions.splice(subscriptions.indexOf(event), 1)
+            },
+          },
+        })
+      },
+    }
+    if (key.includes(':')) Object.defineProperty(ctx, key, { get() { assert.fail('uninjected access') } })
+    client.apply(ctx)
+    assert.equal(reads, 1)
+    assert.deepEqual(subscriptions, ['plugin-manager/changed', 'plugin-manager/update-state'])
+    assert.equal(slots.get('plugins.tab').label(), 'tabLabel')
+    assert.equal(typeof slots.get('plugins.detail.badge').render, 'function')
+    for (const dispose of disposers.reverse()) dispose()
+    assert.deepEqual(subscriptions, [])
+  }
 })
 
 test('classifyPluginSource treats explicit ownOwners case-insensitively', () => {
